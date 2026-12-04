@@ -74,10 +74,11 @@ export function CalibrationPage({
         prev.map((slot, idx) => {
           if (idx !== slotIndex) return slot;
           if (layer === "name_box") {
+            const centerX = Number(((nextBox.x1 + nextBox.x2) / 2).toFixed(4));
             return {
               ...slot,
               name_box: nextBox,
-              badge_anchor: [nextBox.x1, Math.max(0.02, nextBox.y1 - 0.022)],
+              badge_anchor: [centerX, slot.badge_anchor[1]],
             };
           }
           return {

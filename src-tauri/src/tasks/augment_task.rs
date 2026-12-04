@@ -5,7 +5,8 @@ use image::RgbaImage;
 use tracing::{debug, info};
 
 use crate::capture::preprocess::{
-    crop_relative, detect_augment_rarity, prepare_ocr_high_contrast, prepare_ocr_padded,
+    collapse_tiled_ocr_text, crop_relative, detect_augment_rarity, prepare_ocr_normalized,
+    prepare_ocr_tiled_line,
 };
 use crate::models::{
     AppConfig, AugmentDataset, AugmentRarity, AugmentSlotRegion, RecognitionRunResult,
@@ -61,33 +62,57 @@ pub fn run_with_regions(
         let detected_rarity = detect_augment_rarity(&icon_crop);
 
         let name_crop = crop_relative(image, region.name_box);
-        // 首选高对比度白底黑字增强，若置信度不足则回退原色放大图再试一次
-        let enhanced = prepare_ocr_high_contrast(&name_crop);
-        let text_a = session.recognize(&enhanced)?;
-        let match_a = match_augment(&text_a, detected_rarity, &dataset.augments);
 
-        let (raw_ocr, best_match) = match match_a {
-            Some(ref m) if m.confidence >= 0.88 => (text_a, match_a),
-            _ => {
-                let padded = prepare_ocr_padded(&name_crop);
-                let text_b = session.recognize(&padded)?;
-                let match_b = match_augment(&text_b, detected_rarity, &dataset.augments);
+        // 惰性多通道自适应：
+        // 1) 1080p 黄金字号归一化（h=38, CatmullRom）；
+        // 2) 白底黑字平铺成完整文本行（专攻“盲盒”等 2 字短标题）；
+        // 3) 2K 原始字号尺度（h=56）兜底。
+        let mut best_raw = String::new();
+        let mut best_match = None;
+        let mut best_score = 0.0f32;
 
-                let score_a = match_a.as_ref().map(|m| m.confidence).unwrap_or(0.0);
-                let score_b = match_b.as_ref().map(|m| m.confidence).unwrap_or(0.0);
-
-                if score_b > score_a || (score_a == 0.0 && text_a.is_empty() && !text_b.is_empty()) {
-                    (text_b, match_b)
-                } else {
-                    (text_a, match_a)
+        for pass in 0..3 {
+            let text = match pass {
+                0 => {
+                    let img = prepare_ocr_normalized(&name_crop, 38);
+                    session.recognize(&img)?
                 }
+                1 => {
+                    let img = prepare_ocr_tiled_line(&name_crop, 3);
+                    let tiled_raw = session.recognize(&img)?;
+                    collapse_tiled_ocr_text(&tiled_raw, 3)
+                }
+                _ => {
+                    let img = prepare_ocr_normalized(&name_crop, 56);
+                    session.recognize(&img)?
+                }
+            };
+
+            let matched = match_augment(&text, detected_rarity, &dataset.augments);
+            let score = matched.as_ref().map(|m| m.confidence).unwrap_or(0.0);
+
+            if score > best_score || (best_score == 0.0 && best_raw.is_empty() && !text.is_empty())
+            {
+                best_score = score;
+                best_raw = text;
+                best_match = matched;
             }
-        };
+
+            if best_score >= 0.90 {
+                debug!(
+                    "槽位 {} 在第 {} 通道高置信命中 ({:.2})",
+                    idx,
+                    pass + 1,
+                    best_score
+                );
+                break;
+            }
+        }
 
         debug!(
             "槽位 {} OCR='{}', 识别阶位={:?}, 匹配={:?}",
             idx,
-            raw_ocr,
+            best_raw,
             detected_rarity,
             best_match.as_ref().map(|m| (&m.record.name, m.confidence))
         );
@@ -95,7 +120,7 @@ pub fn run_with_regions(
         let slot = if let Some(matched) = best_match {
             SlotRecognitionResult {
                 slot_index: idx,
-                raw_ocr,
+                raw_ocr: best_raw,
                 detected_rarity,
                 matched_name: Some(matched.record.name.clone()),
                 api_name: Some(matched.record.api_name.clone()),
@@ -115,7 +140,7 @@ pub fn run_with_regions(
         } else {
             SlotRecognitionResult {
                 slot_index: idx,
-                raw_ocr,
+                raw_ocr: best_raw,
                 detected_rarity,
                 matched_name: None,
                 api_name: None,
@@ -176,22 +201,35 @@ mod tests {
         let Some(path) = sample_path else {
             return;
         };
-        let img = image::open(&path).expect("open sample").to_rgba8();
+        let orig = image::open(&path).expect("open sample").to_rgba8();
         let dataset = crate::data::seed::load_seed_dataset();
         let regions = default_augment_regions();
-        let res = run_with_regions(&img, &regions, &dataset, "Sample".into(), true)
-            .expect("ocr run");
-        println!("Elapsed: {} ms", res.elapsed_ms);
-        for slot in &res.slots {
-            println!(
-                "Slot {}: raw='{}' rarity={:?} matched={:?} tier={} conf={:.2}",
-                slot.slot_index,
-                slot.raw_ocr,
-                slot.detected_rarity,
-                slot.matched_name,
-                slot.tier,
-                slot.confidence
-            );
+
+        for (label, dims) in [
+            ("4K 原图", None),
+            ("2K 缩放", Some((2560u32, 1440u32))),
+            ("1080p 缩放", Some((1920u32, 1080u32))),
+        ] {
+            let img = match dims {
+                Some((w, h)) => {
+                    image::imageops::resize(&orig, w, h, image::imageops::FilterType::Lanczos3)
+                }
+                None => orig.clone(),
+            };
+            let res = run_with_regions(&img, &regions, &dataset, label.into(), true)
+                .expect("ocr run");
+            println!("=== {} ({}x{}, {} ms) ===", label, res.image_width, res.image_height, res.elapsed_ms);
+            for slot in &res.slots {
+                println!(
+                    "  Slot {}: raw='{}' rarity={:?} matched={:?} tier={} conf={:.2}",
+                    slot.slot_index,
+                    slot.raw_ocr,
+                    slot.detected_rarity,
+                    slot.matched_name,
+                    slot.tier,
+                    slot.confidence
+                );
+            }
         }
     }
 }

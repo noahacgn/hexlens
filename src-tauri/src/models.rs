@@ -42,24 +42,25 @@ pub struct AugmentSlotRegion {
 }
 
 pub fn default_augment_regions() -> Vec<AugmentSlotRegion> {
+    // 基于云顶之弈 S19 国服独立客户端 16:9 实机标定（中心对称 x = 0.276 / 0.500 / 0.724）
     vec![
         AugmentSlotRegion {
             index: 0,
-            name_box: RelativeBox::new(0.218, 0.498, 0.365, 0.542),
-            icon_box: RelativeBox::new(0.245, 0.305, 0.338, 0.455),
-            badge_anchor: [0.218, 0.470],
+            name_box: RelativeBox::new(0.210, 0.486, 0.342, 0.525),
+            icon_box: RelativeBox::new(0.240, 0.335, 0.312, 0.450),
+            badge_anchor: [0.276, 0.256],
         },
         AugmentSlotRegion {
             index: 1,
-            name_box: RelativeBox::new(0.428, 0.498, 0.576, 0.542),
-            icon_box: RelativeBox::new(0.455, 0.305, 0.548, 0.455),
-            badge_anchor: [0.428, 0.470],
+            name_box: RelativeBox::new(0.434, 0.486, 0.566, 0.525),
+            icon_box: RelativeBox::new(0.464, 0.335, 0.536, 0.450),
+            badge_anchor: [0.500, 0.256],
         },
         AugmentSlotRegion {
             index: 2,
-            name_box: RelativeBox::new(0.638, 0.498, 0.788, 0.542),
-            icon_box: RelativeBox::new(0.665, 0.305, 0.758, 0.455),
-            badge_anchor: [0.638, 0.470],
+            name_box: RelativeBox::new(0.658, 0.486, 0.790, 0.525),
+            icon_box: RelativeBox::new(0.688, 0.335, 0.760, 0.450),
+            badge_anchor: [0.724, 0.256],
         },
     ]
 }

@@ -36,13 +36,13 @@ export default function OverlayApp() {
 
         return (
           <div key={`${payload.run_id}-${slot.slot_index}`}>
-            {/* 评级徽章 + 极简附注 */}
+            {/* 评级徽章 + 极简附注（水平居中悬浮在每张卡片上方） */}
             <div
               className="animate-overlay-in absolute"
               style={{
                 left: `${leftPct}%`,
                 top: `${topPct}%`,
-                transform: "translateY(-100%)",
+                transform: "translate(-50%, -100%)",
               }}
             >
               {payload.show_annotation ? (
