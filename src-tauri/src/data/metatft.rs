@@ -330,4 +330,21 @@ mod tests {
             "https://proxy.test/fetch?target=https://a.com/x"
         );
     }
+
+    #[tokio::test]
+    async fn live_metatft_sync_when_enabled() {
+        if std::env::var("HEXLENS_LIVE_SYNC").ok().as_deref() != Some("1") {
+            return;
+        }
+        let provider = MetaTftProvider::new(String::new(), String::new());
+        let dataset = provider.fetch_augments().await.expect("live sync failed");
+        println!(
+            "Live synced: set={} patch={} count={}",
+            dataset.tft_set,
+            dataset.patch_version,
+            dataset.augments.len()
+        );
+        assert!(dataset.augments.len() > 200);
+        assert!(dataset.augments.iter().any(|a| a.tier == "S"));
+    }
 }
