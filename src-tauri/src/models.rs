@@ -92,11 +92,14 @@ impl Default for AppConfig {
             proxy_url: String::new(),
             mirror_base_url: String::new(),
             process_names: vec![
+                "TFTTencentClient-Win64-Shipping.exe".to_string(),
+                "TFTTencentClient.exe".to_string(),
                 "TFTClient-Win64-Shipping.exe".to_string(),
                 "League of Legends.exe".to_string(),
             ],
             window_titles: vec![
                 "云顶之弈".to_string(),
+                "TFTTencentClient".to_string(),
                 "Teamfight Tactics".to_string(),
                 "League of Legends (TM) Client".to_string(),
             ],

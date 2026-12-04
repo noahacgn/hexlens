@@ -33,22 +33,21 @@ pub struct CapturedFrame {
 
 #[cfg(windows)]
 mod win {
+    use std::collections::HashMap;
     use std::ffi::OsString;
     use std::mem::size_of;
     use std::os::windows::ffi::OsStringExt;
-    use std::path::Path;
 
     use image::RgbaImage;
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
         GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
         DIB_RGB_COLORS, SRCCOPY,
     };
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -71,6 +70,7 @@ mod win {
 
     struct EnumContext {
         own_pid: u32,
+        pid_to_exe: HashMap<u32, String>,
         process_names: Vec<String>,
         window_titles: Vec<String>,
         best_priority: u8,
@@ -81,6 +81,7 @@ mod win {
     pub fn find_game_window(config: &AppConfig) -> Option<GameWindowInfo> {
         let mut ctx = EnumContext {
             own_pid: std::process::id(),
+            pid_to_exe: snapshot_process_names(),
             process_names: config
                 .process_names
                 .iter()
@@ -105,6 +106,38 @@ mod win {
         ctx.found
     }
 
+    /// 使用 Toolhelp32 快照枚举 PID -> 进程名，完全不调用 OpenProcess，兼容反作弊与高权限游戏进程
+    fn snapshot_process_names() -> HashMap<u32, String> {
+        let mut map = HashMap::new();
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return map;
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    let end = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = OsString::from_wide(&entry.szExeFile[..end])
+                        .to_string_lossy()
+                        .to_string();
+                    map.insert(entry.th32ProcessID, name);
+                    if Process32NextW(snap, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+        }
+        map
+    }
+
     unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut EnumContext);
 
@@ -125,7 +158,7 @@ mod win {
             return BOOL(1);
         }
 
-        let process_name = get_process_basename(pid).unwrap_or_default();
+        let process_name = ctx.pid_to_exe.get(&pid).cloned().unwrap_or_default();
         let proc_lower = process_name.to_ascii_lowercase();
         let title = get_window_title(hwnd);
         let title_lower = title.to_ascii_lowercase();
@@ -173,29 +206,6 @@ mod win {
             OsString::from_wide(&buf[..written as usize])
                 .to_string_lossy()
                 .to_string()
-        }
-    }
-
-    fn get_process_basename(pid: u32) -> Option<String> {
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            let mut buf = vec![0u16; 1024];
-            let mut size = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut size,
-            )
-            .is_ok();
-            let _ = windows::Win32::Foundation::CloseHandle(handle);
-            if !ok || size == 0 {
-                return None;
-            }
-            let full = OsString::from_wide(&buf[..size as usize]).to_string_lossy().to_string();
-            Path::new(&full)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
         }
     }
 
