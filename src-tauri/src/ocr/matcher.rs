@@ -35,46 +35,144 @@ pub fn normalize_augment_text(raw: &str) -> String {
         }
     }
 
-    // 处理末尾常见罗马数字 OCR 错识（例如“巨大伙伴川” -> “巨大伙伴III”）
-    if let Some(prefix) = s.strip_suffix('川') {
-        if !prefix.is_empty() {
-            return format!("{prefix}III");
-        }
-    }
-    if let Some(prefix) = s.strip_suffix("111") {
-        if !prefix.is_empty() {
-            return format!("{prefix}III");
-        }
-    }
-    if let Some(prefix) = s.strip_suffix("11") {
-        if !prefix.is_empty() {
-            return format!("{prefix}II");
-        }
-    }
-    if let Some(prefix) = s.strip_suffix("LLL") {
-        if !prefix.is_empty() {
-            return format!("{prefix}III");
-        }
-    }
-    if let Some(prefix) = s.strip_suffix("LL") {
-        if !prefix.is_empty() {
-            return format!("{prefix}II");
+    // 处理末尾常见罗马数字 OCR 错识（例如“巨大伙伴川” -> “巨大伙伴III”，“潘朵拉的装备11+” -> “潘朵拉的装备II+”）
+    let (body, plus_suffix) = split_plus_suffix(&s);
+    for (typo, replacement) in [
+        ("川", "III"),
+        ("111", "III"),
+        ("11", "II"),
+        ("LLL", "III"),
+        ("LL", "II"),
+    ] {
+        if let Some(prefix) = body.strip_suffix(typo) {
+            if !prefix.is_empty() {
+                return format!("{prefix}{replacement}{plus_suffix}");
+            }
         }
     }
 
     s
 }
 
-/// 剥离末尾的罗马数字和加号，提取核心基名，用于配合阶位消歧
-fn strip_tier_suffix(norm: &str) -> &str {
-    for suffix in ["III", "II", "++", "+", "I"] {
+/// 剥离末尾的回合加号后缀（`++` / `+`），用于与罗马数字阶位后缀区分处理
+fn split_plus_suffix(norm: &str) -> (&str, &str) {
+    for suffix in ["++", "+"] {
         if let Some(base) = norm.strip_suffix(suffix) {
             if base.chars().count() >= 2 {
-                return base;
+                return (base, suffix);
             }
         }
     }
-    norm
+    (norm, "")
+}
+
+/// 将标准化后的符文名拆分为 `(核心词干, 罗马数字阶位后缀, 回合加号后缀)`
+/// 例如："潘朵拉的装备II+" -> ("潘朵拉的装备", "II", "+")
+fn split_suffixes(norm: &str) -> (&str, &str, &str) {
+    let (without_plus, plus) = split_plus_suffix(norm);
+    for roman in ["III", "II", "I"] {
+        if let Some(stem) = without_plus.strip_suffix(roman) {
+            if stem.chars().count() >= 2 {
+                return (stem, roman, plus);
+            }
+        }
+    }
+    (without_plus, "", plus)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RarityMatch {
+    Exact,
+    Unknown,
+    Mismatch,
+}
+
+fn classify_rarity(detected: AugmentRarity, record: AugmentRarity) -> RarityMatch {
+    if detected == AugmentRarity::Unknown || record == AugmentRarity::Unknown {
+        RarityMatch::Unknown
+    } else if detected == record {
+        RarityMatch::Exact
+    } else {
+        RarityMatch::Mismatch
+    }
+}
+
+fn score_candidate(query: &str, target: &str, rarity_match: RarityMatch) -> f32 {
+    if query == target {
+        return match rarity_match {
+            RarityMatch::Exact => 1.00,
+            RarityMatch::Unknown => 0.98,
+            RarityMatch::Mismatch => 0.93,
+        };
+    }
+
+    let (q_stem, q_roman, q_plus) = split_suffixes(query);
+    let (t_stem, t_roman, t_plus) = split_suffixes(target);
+
+    if q_stem == t_stem && q_stem.chars().count() >= 2 {
+        if q_plus == t_plus {
+            // 仅罗马数字不同（I / II / III 对应不同阶位），OCR 漏识后缀时可由图标颜色精准消歧；
+            // 若 OCR 已显式读出罗马数字，则压低得分避免颜色波动覆盖已识别的正确后缀。
+            return if q_roman.is_empty() {
+                match rarity_match {
+                    RarityMatch::Exact => 0.95,
+                    RarityMatch::Unknown => 0.86,
+                    RarityMatch::Mismatch => 0.78,
+                }
+            } else {
+                match rarity_match {
+                    RarityMatch::Exact => 0.89,
+                    RarityMatch::Unknown => 0.82,
+                    RarityMatch::Mismatch => 0.74,
+                }
+            };
+        }
+
+        // `+` / `++` 代表同阶位下的不同出场回合版本（2-1 / 3-2 / 4-2），
+        // 颜色无法区分，且得分必须严格低于精确匹配与 0.90 提前结束阈值。
+        let plus_penalty = if q_plus.len().abs_diff(t_plus.len()) >= 2 {
+            0.03
+        } else {
+            0.0
+        };
+
+        let base = if q_roman == t_roman {
+            match rarity_match {
+                RarityMatch::Exact => 0.88,
+                RarityMatch::Unknown => 0.85,
+                RarityMatch::Mismatch => 0.80,
+            }
+        } else {
+            match rarity_match {
+                RarityMatch::Exact => 0.84,
+                RarityMatch::Unknown => 0.78,
+                RarityMatch::Mismatch => 0.72,
+            }
+        };
+        return base - plus_penalty;
+    }
+
+    let full_sim = normalized_similarity(query, target);
+    let stem_sim = normalized_similarity(q_stem, t_stem);
+    let stem_weight = if q_plus == t_plus { 0.94 } else { 0.90 };
+    let mut s = full_sim.max(stem_sim * stem_weight);
+
+    // 若 OCR 多读了前后噪点字符但完整包含候选名，按覆盖率给予适度加分（避免不同长度候选打平）
+    let q_len = query.chars().count();
+    let t_len = target.chars().count();
+    if t_len >= 2 && query.contains(target) {
+        let coverage = (t_len as f32 / q_len.max(1) as f32).clamp(0.0, 1.0);
+        s = s.max(0.76 + 0.14 * coverage);
+    } else if q_len >= 3 && target.contains(query) {
+        let coverage = (q_len as f32 / t_len.max(1) as f32).clamp(0.0, 1.0);
+        s = s.max(0.72 + 0.10 * coverage);
+    }
+
+    match rarity_match {
+        RarityMatch::Exact => (s + 0.035).min(0.92),
+        RarityMatch::Unknown => s.min(0.90),
+        RarityMatch::Mismatch => (s - 0.04).clamp(0.0, 0.88),
+    }
 }
 
 pub fn is_cjk(c: char) -> bool {
@@ -90,11 +188,11 @@ pub fn match_augment<'a>(
     if query.is_empty() {
         return None;
     }
-    let query_base = strip_tier_suffix(&query);
 
     let mut best: Option<MatchCandidate<'a>> = None;
 
     for record in records {
+        let rarity_match = classify_rarity(detected_rarity, record.rarity);
         let mut record_best = 0.0f32;
 
         for candidate_name in std::iter::once(record.name.as_str())
@@ -104,40 +202,7 @@ pub fn match_augment<'a>(
             if target.is_empty() {
                 continue;
             }
-            let target_base = strip_tier_suffix(&target);
-
-            let mut score = if query == target {
-                1.0
-            } else if query_base == target_base && query_base.chars().count() >= 2 {
-                // 主体完全一致但后缀漏识或误识，借助阶位颜色精准消歧
-                if detected_rarity != AugmentRarity::Unknown && record.rarity == detected_rarity {
-                    0.96
-                } else {
-                    0.82
-                }
-            } else {
-                let full_sim = normalized_similarity(&query, &target);
-                let base_sim = normalized_similarity(query_base, target_base);
-                let mut s = full_sim.max(base_sim * 0.94);
-
-                // 若 OCR 多读了前后噪点字符但完整包含候选名，给予适度加分
-                if target.chars().count() >= 2 && query.contains(&target) {
-                    s = s.max(0.88);
-                } else if query.chars().count() >= 3 && target.contains(&query) {
-                    s = s.max(0.80);
-                }
-                s
-            };
-
-            // 温和的阶位加权，避免颜色波动覆盖完全正确的文字，但能在同名 I/II/III 之间一锤定音
-            if detected_rarity != AugmentRarity::Unknown && record.rarity != AugmentRarity::Unknown {
-                if record.rarity == detected_rarity {
-                    score = (score + 0.05).min(1.0);
-                } else if score < 0.99 {
-                    score -= 0.04;
-                }
-            }
-
+            let score = score_candidate(&query, &target, rarity_match);
             if score > record_best {
                 record_best = score;
             }
@@ -247,6 +312,7 @@ mod tests {
     fn roman_numeral_chuan_normalization() {
         assert_eq!(normalize_augment_text("巨 大 伙 伴 川"), "巨大伙伴III");
         assert_eq!(normalize_augment_text("来个好伙计！"), "来个好伙计");
+        assert_eq!(normalize_augment_text("潘朵拉的装备 11+"), "潘朵拉的装备II+");
     }
 
     #[test]
@@ -265,5 +331,242 @@ mod tests {
         let records = sample_records();
         let m = match_augment("灵活", AugmentRarity::Unknown, &records).unwrap();
         assert_eq!(m.record.api_name, "DA_Flexible");
+    }
+
+    #[test]
+    fn distinguishes_plus_variants_regardless_of_tier_order() {
+        let records = vec![
+            AugmentRecord {
+                api_name: "DA_ChampDeliveryPlus".into(),
+                name: "弈子配送+".into(),
+                aliases: vec![],
+                tier: "A".into(),
+                rarity: AugmentRarity::Silver,
+                tags: vec!["econ".into()],
+                rounds: vec!["3-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_ChampDeliveryPlusPlus".into(),
+                name: "弈子配送++".into(),
+                aliases: vec![],
+                tier: "A".into(),
+                rarity: AugmentRarity::Silver,
+                tags: vec!["econ".into()],
+                rounds: vec!["4-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_ChampDelivery".into(),
+                name: "弈子配送".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Silver,
+                tags: vec!["econ".into()],
+                rounds: vec!["2-1".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_BranchingOut".into(),
+                name: "节外生枝".into(),
+                aliases: vec![],
+                tier: "S".into(),
+                rarity: AugmentRarity::Silver,
+                tags: vec![],
+                rounds: vec!["2-1".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_BranchingOutPlus".into(),
+                name: "节外生枝+".into(),
+                aliases: vec![],
+                tier: "A".into(),
+                rarity: AugmentRarity::Silver,
+                tags: vec![],
+                rounds: vec!["3-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_InvestedPlusPlus".into(),
+                name: "投资++".into(),
+                aliases: vec![],
+                tier: "A".into(),
+                rarity: AugmentRarity::Prismatic,
+                tags: vec![],
+                rounds: vec!["4-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_InvestedPlus".into(),
+                name: "投资+".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Prismatic,
+                tags: vec![],
+                rounds: vec!["3-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+        ];
+
+        let m_base = match_augment("弈子配送", AugmentRarity::Silver, &records).unwrap();
+        assert_eq!(m_base.record.api_name, "DA_ChampDelivery");
+        assert_eq!(m_base.confidence, 1.0);
+
+        let m_plus = match_augment("弈子配送+", AugmentRarity::Silver, &records).unwrap();
+        assert_eq!(m_plus.record.api_name, "DA_ChampDeliveryPlus");
+
+        let m_plusplus = match_augment("弈子配送++", AugmentRarity::Silver, &records).unwrap();
+        assert_eq!(m_plusplus.record.api_name, "DA_ChampDeliveryPlusPlus");
+
+        // 反向顺序（无 + 排在前面）也必须能命中 + 版本
+        let m_branch_plus = match_augment("节外生枝+", AugmentRarity::Silver, &records).unwrap();
+        assert_eq!(m_branch_plus.record.api_name, "DA_BranchingOutPlus");
+
+        // 漏识 + 时优先命中更近的 + 而非 ++，且置信度低于 0.90 以便触发后续 OCR 通道
+        let m_invested_drop = match_augment("投资", AugmentRarity::Prismatic, &records).unwrap();
+        assert_eq!(m_invested_drop.record.api_name, "DA_InvestedPlus");
+        assert!(m_invested_drop.confidence < 0.90);
+    }
+
+    #[test]
+    fn disambiguates_normalized_name_collisions_and_roman_plus_combos() {
+        let records = vec![
+            AugmentRecord {
+                api_name: "DA_TonsOfStatsII".into(),
+                name: "成吨的属性！".into(),
+                aliases: vec![],
+                tier: "A".into(),
+                rarity: AugmentRarity::Prismatic,
+                tags: vec![],
+                rounds: vec!["3-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_TonsOfStatsI".into(),
+                name: "成吨的属性".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Gold,
+                tags: vec![],
+                rounds: vec!["3-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_ElectrochargeI".into(),
+                name: "电火花".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Silver,
+                tags: vec![],
+                rounds: vec!["2-1".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_ElectrochargeII".into(),
+                name: "电火花 II".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Gold,
+                tags: vec![],
+                rounds: vec!["2-1".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_PandorasItemsIIPlusPlus".into(),
+                name: "潘朵拉的装备 II++".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Gold,
+                tags: vec![],
+                rounds: vec!["4-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_PandorasItemsIIPlus".into(),
+                name: "潘朵拉的装备 II+".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Gold,
+                tags: vec![],
+                rounds: vec!["3-2".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+            AugmentRecord {
+                api_name: "DA_PandorasItemsIIMinus".into(),
+                name: "潘朵拉的装备 II".into(),
+                aliases: vec![],
+                tier: "B".into(),
+                rarity: AugmentRarity::Gold,
+                tags: vec![],
+                rounds: vec!["2-1".into()],
+                description: String::new(),
+                icon_url: String::new(),
+            },
+        ];
+
+        // 标点归一后重名时，依靠阶位精准区分
+        let m_gold = match_augment("成吨的属性", AugmentRarity::Gold, &records).unwrap();
+        assert_eq!(m_gold.record.api_name, "DA_TonsOfStatsI");
+        let m_pris = match_augment("成吨的属性！", AugmentRarity::Prismatic, &records).unwrap();
+        assert_eq!(m_pris.record.api_name, "DA_TonsOfStatsII");
+
+        // 明确读出罗马数字时，不被误判颜色覆盖
+        let m_elec2_bad_color =
+            match_augment("电火花 II", AugmentRarity::Silver, &records).unwrap();
+        assert_eq!(m_elec2_bad_color.record.api_name, "DA_ElectrochargeII");
+
+        // 漏识罗马数字 II 时，依靠黄金阶位救回电火花 II
+        let m_elec2_dropped = match_augment("电火花", AugmentRarity::Gold, &records).unwrap();
+        assert_eq!(m_elec2_dropped.record.api_name, "DA_ElectrochargeII");
+
+        // 罗马数字 + 加号复合后缀互不串味
+        let m_p2 = match_augment("潘朵拉的装备 II", AugmentRarity::Gold, &records).unwrap();
+        assert_eq!(m_p2.record.api_name, "DA_PandorasItemsIIMinus");
+        let m_p2_plus = match_augment("潘朵拉的装备 II+", AugmentRarity::Gold, &records).unwrap();
+        assert_eq!(m_p2_plus.record.api_name, "DA_PandorasItemsIIPlus");
+        let m_p2_dropped = match_augment("潘朵拉的装备+", AugmentRarity::Gold, &records).unwrap();
+        assert_eq!(m_p2_dropped.record.api_name, "DA_PandorasItemsIIPlus");
+    }
+
+    #[test]
+    fn seed_dataset_exact_names_match_themselves() {
+        use std::collections::HashMap;
+
+        let dataset = crate::data::seed::load_seed_dataset();
+        let mut key_counts: HashMap<(String, AugmentRarity), usize> = HashMap::new();
+        for rec in &dataset.augments {
+            *key_counts
+                .entry((normalize_augment_text(&rec.name), rec.rarity))
+                .or_insert(0) += 1;
+        }
+
+        for rec in &dataset.augments {
+            let key = (normalize_augment_text(&rec.name), rec.rarity);
+            if key_counts[&key] > 1 {
+                // 如国服“盲盒”在不同回合共用完全相同的名称与阶位，无法仅凭名称+阶位区分
+                continue;
+            }
+            let matched = match_augment(&rec.name, rec.rarity, &dataset.augments)
+                .unwrap_or_else(|| panic!("未命中自身: {}", rec.name));
+            assert_eq!(
+                matched.record.api_name, rec.api_name,
+                "精确名称 '{}' ({:?}) 误匹配到了 '{}' ({})",
+                rec.name, rec.rarity, matched.record.name, matched.record.api_name
+            );
+            assert_eq!(matched.confidence, 1.0);
+        }
     }
 }
