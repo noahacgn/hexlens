@@ -5,6 +5,7 @@ import { CalibrationPage } from "./pages/CalibrationPage";
 import { ExplorerPage } from "./pages/ExplorerPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { api } from "./lib/api";
+import { formatHotkeyLabel } from "./lib/hotkey";
 import type {
   AppConfig,
   AugmentRecord,
@@ -134,11 +135,34 @@ export default function App() {
     async (next: AppConfig) => {
       try {
         const nextStatus = await api.saveConfig(next);
-        setConfig(next);
+        setConfig({ ...next, hotkey: nextStatus.hotkey });
         setStatus(nextStatus);
         notify("配置已保存并立即生效");
       } catch (err) {
         notify(`保存配置失败：${err}`, true);
+        throw err;
+      }
+    },
+    [notify],
+  );
+
+  const handleUpdateHotkey = useCallback(
+    async (nextHotkey: string) => {
+      try {
+        const nextStatus = await api.updateHotkey(nextHotkey);
+        setConfig((prev) => (prev ? { ...prev, hotkey: nextStatus.hotkey } : prev));
+        setStatus(nextStatus);
+        notify(
+          `全局快捷键已切换为「${formatHotkeyLabel(nextStatus.hotkey)}」并立即生效`,
+        );
+      } catch (err) {
+        try {
+          const latestStatus = await api.getSystemStatus();
+          setStatus(latestStatus);
+        } catch {
+          // 忽略状态兜底刷新失败
+        }
+        notify(String(err), true);
         throw err;
       }
     },
@@ -188,6 +212,7 @@ export default function App() {
             onOpenLanguageSettings={() => api.openWindowsLanguageSettings()}
             onOpenDataDir={() => api.openDataDirectory()}
             onGoCalibration={() => setTab("calibration")}
+            onGoSettings={() => setTab("settings")}
           />
         )}
 
@@ -215,6 +240,7 @@ export default function App() {
             status={status}
             syncing={syncing}
             onSave={handleSaveConfig}
+            onUpdateHotkey={handleUpdateHotkey}
             onSync={handleSync}
             onOpenDataDir={() => api.openDataDirectory()}
           />

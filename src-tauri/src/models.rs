@@ -84,7 +84,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            hotkey: "Alt+Q".to_string(),
+            hotkey: crate::hotkey::DEFAULT_HOTKEY.to_string(),
             overlay_duration_secs: 12,
             show_annotation: true,
             show_debug_boxes: false,

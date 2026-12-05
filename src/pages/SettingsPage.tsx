@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   FolderOpen,
@@ -16,6 +16,7 @@ interface SettingsPageProps {
   status: SystemStatus;
   syncing: boolean;
   onSave: (next: AppConfig) => Promise<void>;
+  onUpdateHotkey: (nextHotkey: string) => Promise<void>;
   onSync: () => Promise<void>;
   onOpenDataDir: () => void;
 }
@@ -25,6 +26,7 @@ export function SettingsPage({
   status,
   syncing,
   onSave,
+  onUpdateHotkey,
   onSync,
   onOpenDataDir,
 }: SettingsPageProps) {
@@ -33,8 +35,24 @@ export function SettingsPage({
   const [titleText, setTitleText] = useState(config.window_titles.join("\n"));
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const prevConfigRef = useRef<AppConfig>(config);
 
   useEffect(() => {
+    const prev = prevConfigRef.current;
+    prevConfigRef.current = config;
+
+    // 快捷键独立即时保存时，不覆盖页面上其他尚未保存的草稿项
+    const onlyHotkeyChanged =
+      prev !== config &&
+      prev.hotkey !== config.hotkey &&
+      JSON.stringify({ ...prev, hotkey: "" }) ===
+        JSON.stringify({ ...config, hotkey: "" });
+
+    if (onlyHotkeyChanged) {
+      setDraft((curr) => ({ ...curr, hotkey: config.hotkey }));
+      return;
+    }
+
     setDraft(config);
     setProcessText(config.process_names.join("\n"));
     setTitleText(config.window_titles.join("\n"));
@@ -48,6 +66,7 @@ export function SettingsPage({
 
   const buildFinalConfig = (): AppConfig => ({
     ...draft,
+    hotkey: config.hotkey,
     process_names: processText
       .split(/\r?\n|,/)
       .map((s) => s.trim())
@@ -113,14 +132,14 @@ export function SettingsPage({
               强化符文 OCR 全局快捷键
             </label>
             <HotkeyRecorder
-              value={draft.hotkey}
-              onChange={(hk) => patch("hotkey", hk)}
+              value={config.hotkey}
+              active={status.hotkey_active}
+              error={status.hotkey_error}
+              onCommit={onUpdateHotkey}
             />
             <p className="mt-1.5 text-[11px] text-slate-500">
-              默认 <code className="text-cyan-300">Alt+Q</code>，已避开国服阵容助手占用的 F2。
-              {status.hotkey_error && (
-                <span className="ml-1 text-amber-400">（{status.hotkey_error}）</span>
-              )}
+              支持自由录制任意单键（如 <code className="text-cyan-300">`</code>、
+              <code className="text-cyan-300">F3</code>、小键盘）或组合键，录制或选择预设后立即生效。
             </p>
           </div>
 

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tracing::{info, warn};
 
+use crate::hotkey::{normalize_hotkey, DEFAULT_HOTKEY};
 use crate::models::{default_augment_regions, AppConfig};
 
 const APP_DIR_NAME: &str = "HexLens";
@@ -113,7 +114,9 @@ impl StoragePaths {
 
 fn sanitize_config(cfg: &mut AppConfig) {
     if cfg.hotkey.trim().is_empty() {
-        cfg.hotkey = "Alt+Q".to_string();
+        cfg.hotkey = DEFAULT_HOTKEY.to_string();
+    } else if let Ok(normalized) = normalize_hotkey(&cfg.hotkey) {
+        cfg.hotkey = normalized;
     }
     if cfg.augment_regions.len() != 3 {
         cfg.augment_regions = default_augment_regions();

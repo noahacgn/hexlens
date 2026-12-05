@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { RarityChip, TierBadge } from "../components/TierBadge";
+import { formatHotkeyLabel } from "../lib/hotkey";
 import type {
   AppConfig,
   DatasetSummary,
@@ -34,6 +35,7 @@ interface DashboardPageProps {
   onOpenLanguageSettings: () => void;
   onOpenDataDir: () => void;
   onGoCalibration: () => void;
+  onGoSettings: () => void;
 }
 
 function formatUpdatedTime(ms: number, syncedAt: string): string {
@@ -66,7 +68,9 @@ export function DashboardPage({
   onOpenLanguageSettings,
   onOpenDataDir,
   onGoCalibration,
+  onGoSettings,
 }: DashboardPageProps) {
+  const hotkeyLabel = formatHotkeyLabel(config.hotkey);
   return (
     <div className="space-y-5">
       {/* Header Banner */}
@@ -86,9 +90,14 @@ export function DashboardPage({
           </div>
           <p className="mt-1.5 text-sm text-slate-400">
             进入强化符文选择界面后，按下{" "}
-            <kbd className="mx-0.5 rounded bg-slate-800 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-300 ring-1 ring-cyan-500/30">
-              {config.hotkey}
-            </kbd>{" "}
+            <button
+              type="button"
+              title="点击前往系统设置自定义快捷键"
+              onClick={onGoSettings}
+              className="mx-0.5 rounded bg-slate-800 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-300 ring-1 ring-cyan-500/30 transition hover:bg-slate-700 hover:ring-cyan-400/60"
+            >
+              {hotkeyLabel}
+            </button>{" "}
             即可自动 OCR 并在卡片上方弹出透明评级徽章；刷新符文后再按一次即可更新。
           </p>
         </div>
@@ -137,9 +146,18 @@ export function DashboardPage({
       )}
 
       {status.hotkey_error && (
-        <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-          <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />
-          <span>{status.hotkey_error}，请前往“系统设置”更换快捷键。</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />
+            <span>{status.hotkey_error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onGoSettings}
+            className="rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-100 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30"
+          >
+            前往更换快捷键
+          </button>
         </div>
       )}
 
@@ -333,7 +351,7 @@ export function DashboardPage({
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 py-10 text-center">
             <ScanSearch className="h-8 w-8 text-slate-600" />
             <p className="mt-2 text-sm text-slate-400">
-              按下 <span className="font-mono text-cyan-300">{config.hotkey}</span> 后，此处会展示本次识别到的 3 个强化符文详情
+              按下 <span className="font-mono text-cyan-300">{hotkeyLabel}</span> 后，此处会展示本次识别到的 3 个强化符文详情
             </p>
           </div>
         )}

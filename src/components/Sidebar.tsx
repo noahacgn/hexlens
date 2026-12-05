@@ -5,6 +5,7 @@ import {
   Settings,
   Sparkles,
 } from "lucide-react";
+import { formatHotkeyLabel } from "../lib/hotkey";
 
 export type NavTab = "dashboard" | "calibration" | "explorer" | "settings";
 
@@ -104,9 +105,14 @@ export function Sidebar({
           </div>
           <div className="mt-2 flex items-center justify-between border-t border-slate-800/80 pt-2">
             <span className="text-slate-400">识别热键</span>
-            <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 ring-1 ring-slate-700">
-              {hotkey}
-            </kbd>
+            <button
+              type="button"
+              title="点击前往系统设置自定义快捷键"
+              onClick={() => onChange("settings")}
+              className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 ring-1 ring-slate-700 transition hover:bg-slate-700 hover:ring-cyan-500/50"
+            >
+              {formatHotkeyLabel(hotkey)}
+            </button>
           </div>
         </div>
       </div>

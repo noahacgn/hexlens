@@ -14,6 +14,8 @@ import type {
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => invoke<SystemStatus>("save_config", { config }),
+  updateHotkey: (hotkey: string) => invoke<SystemStatus>("update_hotkey", { hotkey }),
+  setHotkeyPaused: (paused: boolean) => invoke<SystemStatus>("set_hotkey_paused", { paused }),
   resetDefaultRegions: () => invoke<AugmentSlotRegion[]>("reset_default_regions"),
 
   getSystemStatus: () => invoke<SystemStatus>("get_system_status"),

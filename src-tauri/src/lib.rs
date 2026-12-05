@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod config;
 pub mod data;
+pub mod hotkey;
 pub mod models;
 pub mod ocr;
 pub mod overlay;
@@ -23,6 +24,7 @@ use tracing::{error, info, warn};
 use crate::capture::{capture_game_frame, find_game_window};
 use crate::config::StoragePaths;
 use crate::data::{fetch_latest_dataset, AugmentRepository};
+use crate::hotkey::{format_register_error, normalize_hotkey};
 use crate::models::{
     default_augment_regions, AppConfig, AugmentRecord, AugmentSlotRegion, CalibrationSnapshot,
     DatasetSummary, RecognitionRunResult, SystemStatus,
@@ -34,6 +36,7 @@ use crate::tasks::RecognitionTask;
 
 struct HotkeyStatus {
     active: bool,
+    paused: bool,
     error: Option<String>,
 }
 
@@ -80,17 +83,13 @@ impl AppState {
     }
 }
 
-fn register_configured_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
+fn register_configured_hotkey(app: &AppHandle, hotkey: &str) -> Result<String, String> {
+    let normalized = normalize_hotkey(hotkey)?;
     let manager = app.global_shortcut();
     let _ = manager.unregister_all();
 
-    let hotkey_str = hotkey.trim();
-    if hotkey_str.is_empty() {
-        return Err("快捷键不能为空".to_string());
-    }
-
     manager
-        .on_shortcut(hotkey_str, move |app_handle, _shortcut, event| {
+        .on_shortcut(normalized.as_str(), move |app_handle, _shortcut, event| {
             if event.state != ShortcutState::Pressed {
                 return;
             }
@@ -102,10 +101,10 @@ fn register_configured_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), Strin
                 }
             });
         })
-        .map_err(|e| format!("注册全局快捷键 '{}' 失败（可能与其他软件冲突）: {}", hotkey_str, e))?;
+        .map_err(|e| format_register_error(&normalized, &e))?;
 
-    info!("已注册全局快捷键: {}", hotkey_str);
-    Ok(())
+    info!("已注册全局快捷键: {}", normalized);
+    Ok(normalized)
 }
 
 async fn execute_live_recognition(app: &AppHandle) -> Result<RecognitionRunResult, String> {
@@ -187,9 +186,14 @@ fn get_config(state: State<'_, AppState>) -> AppConfig {
 fn save_config(
     app: AppHandle,
     state: State<'_, AppState>,
-    config: AppConfig,
+    mut config: AppConfig,
 ) -> Result<SystemStatus, String> {
+    config.hotkey = normalize_hotkey(&config.hotkey)?;
     let old_hotkey = state.snapshot_config().hotkey;
+    let need_reregister = {
+        let hk = state.hotkey_status.lock().unwrap();
+        old_hotkey != config.hotkey || !hk.active || hk.paused
+    };
 
     state
         .storage
@@ -201,11 +205,115 @@ fn save_config(
         *current = config.clone();
     }
 
-    if old_hotkey != config.hotkey {
+    if need_reregister {
         let res = register_configured_hotkey(&app, &config.hotkey);
         let mut hk = state.hotkey_status.lock().unwrap();
+        hk.paused = false;
         match res {
-            Ok(()) => {
+            Ok(_) => {
+                hk.active = true;
+                hk.error = None;
+            }
+            Err(err) => {
+                hk.active = false;
+                hk.error = Some(err);
+            }
+        }
+    }
+
+    Ok(state.build_system_status())
+}
+
+#[tauri::command]
+fn update_hotkey(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    hotkey: String,
+) -> Result<SystemStatus, String> {
+    let normalized = normalize_hotkey(&hotkey)?;
+    let old_config = state.snapshot_config();
+    let old_hotkey = old_config.hotkey.clone();
+
+    match register_configured_hotkey(&app, &normalized) {
+        Ok(registered) => {
+            let mut next_config = old_config;
+            next_config.hotkey = registered;
+
+            if let Err(save_err) = state.storage.save_config(&next_config) {
+                let rollback = register_configured_hotkey(&app, &old_hotkey);
+                let mut hk = state.hotkey_status.lock().unwrap();
+                hk.paused = false;
+                match rollback {
+                    Ok(_) => {
+                        hk.active = true;
+                        hk.error = None;
+                    }
+                    Err(rb_err) => {
+                        hk.active = false;
+                        hk.error = Some(rb_err);
+                    }
+                }
+                return Err(format!("保存快捷键配置失败: {save_err}"));
+            }
+
+            {
+                let mut current = state.config.write().unwrap();
+                *current = next_config;
+            }
+            {
+                let mut hk = state.hotkey_status.lock().unwrap();
+                hk.active = true;
+                hk.paused = false;
+                hk.error = None;
+            }
+
+            Ok(state.build_system_status())
+        }
+        Err(err) => {
+            // 注册失败时尽量恢复原有快捷键，避免用户失去可用热键
+            if old_hotkey != normalized {
+                let rollback = register_configured_hotkey(&app, &old_hotkey);
+                let mut hk = state.hotkey_status.lock().unwrap();
+                hk.paused = false;
+                match rollback {
+                    Ok(_) => {
+                        hk.active = true;
+                        hk.error = None;
+                    }
+                    Err(rb_err) => {
+                        hk.active = false;
+                        hk.error = Some(rb_err);
+                    }
+                }
+            } else {
+                let mut hk = state.hotkey_status.lock().unwrap();
+                hk.active = false;
+                hk.paused = false;
+                hk.error = Some(err.clone());
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+fn set_hotkey_paused(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paused: bool,
+) -> Result<SystemStatus, String> {
+    if paused {
+        let _ = app.global_shortcut().unregister_all();
+        let mut hk = state.hotkey_status.lock().unwrap();
+        hk.paused = true;
+        hk.active = false;
+    } else {
+        let current_hotkey = state.snapshot_config().hotkey;
+        let res = register_configured_hotkey(&app, &current_hotkey);
+        let mut hk = state.hotkey_status.lock().unwrap();
+        hk.paused = false;
+        match res {
+            Ok(_) => {
                 hk.active = true;
                 hk.error = None;
             }
@@ -477,6 +585,7 @@ pub fn run() {
         last_recognition: Mutex::new(None),
         hotkey_status: Mutex::new(HotkeyStatus {
             active: false,
+            paused: false,
             error: None,
         }),
         is_recognizing: AtomicBool::new(false),
@@ -499,8 +608,9 @@ pub fn run() {
             let hk_res = register_configured_hotkey(handle, &initial_hotkey);
             {
                 let mut hk = state.hotkey_status.lock().unwrap();
+                hk.paused = false;
                 match hk_res {
-                    Ok(()) => {
+                    Ok(_) => {
                         hk.active = true;
                         hk.error = None;
                     }
@@ -543,6 +653,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
+            update_hotkey,
+            set_hotkey_paused,
             reset_default_regions,
             get_system_status,
             get_dataset_summary,
