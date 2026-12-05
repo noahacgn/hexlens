@@ -123,6 +123,7 @@ export interface SystemStatus {
   hotkey: string;
   hotkey_active: boolean;
   hotkey_error: string | null;
+  is_elevated: boolean;
 }
 
 export const TAG_LABELS: Record<string, string> = {

@@ -42,6 +42,7 @@ export const api = {
       showOnOverlay: showOnOverlay ?? false,
     }),
 
+  restartAsAdmin: () => invoke<void>("restart_as_admin"),
   openWindowsLanguageSettings: () => invoke<void>("open_windows_language_settings"),
   openDataDirectory: () => invoke<void>("open_data_directory"),
 

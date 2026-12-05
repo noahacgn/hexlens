@@ -79,6 +79,7 @@ impl AppState {
             hotkey: cfg.hotkey,
             hotkey_active: hk.active,
             hotkey_error: hk.error.clone(),
+            is_elevated: is_current_process_elevated(),
         }
     }
 }
@@ -462,6 +463,85 @@ async fn recognize_image_base64(
     Ok(result)
 }
 
+#[cfg(windows)]
+fn is_current_process_elevated() -> bool {
+    use std::mem::size_of;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut return_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut _),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut return_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn is_current_process_elevated() -> bool {
+    true
+}
+
+#[tauri::command]
+fn restart_as_admin(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
+        let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dir_wide: Option<Vec<u16>> = exe
+            .parent()
+            .map(|p| p.as_os_str().encode_wide().chain(Some(0)).collect());
+
+        let result = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("runas"),
+                PCWSTR(exe_wide.as_ptr()),
+                PCWSTR::null(),
+                dir_wide
+                    .as_ref()
+                    .map(|d| PCWSTR(d.as_ptr()))
+                    .unwrap_or_else(PCWSTR::null),
+                SW_SHOWNORMAL,
+            )
+        };
+
+        if (result.0 as isize) <= 32 {
+            return Err("未完成管理员权限提升（可能取消了 UAC 授权）".to_string());
+        }
+
+        // 先注销当前进程已绑定的全局热键，再退出让新管理员实例顺利接管
+        let _ = app.global_shortcut().unregister_all();
+        app.exit(0);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn open_windows_language_settings() -> Result<(), String> {
     #[cfg(windows)]
@@ -666,6 +746,7 @@ pub fn run() {
             preview_overlay,
             capture_calibration_snapshot,
             recognize_image_base64,
+            restart_as_admin,
             open_windows_language_settings,
             open_data_directory,
         ])

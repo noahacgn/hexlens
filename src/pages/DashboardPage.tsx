@@ -9,6 +9,7 @@ import {
   Play,
   RefreshCw,
   ScanSearch,
+  ShieldAlert,
   Sparkles,
 } from "lucide-react";
 import { RarityChip, TierBadge } from "../components/TierBadge";
@@ -34,6 +35,7 @@ interface DashboardPageProps {
   onPreviewOverlay: (result: RecognitionRunResult) => void;
   onOpenLanguageSettings: () => void;
   onOpenDataDir: () => void;
+  onRestartAsAdmin: () => void;
   onGoCalibration: () => void;
   onGoSettings: () => void;
 }
@@ -67,6 +69,7 @@ export function DashboardPage({
   onPreviewOverlay,
   onOpenLanguageSettings,
   onOpenDataDir,
+  onRestartAsAdmin,
   onGoCalibration,
   onGoSettings,
 }: DashboardPageProps) {
@@ -141,6 +144,27 @@ export function DashboardPage({
             className="rounded-lg bg-rose-500/25 px-3 py-1.5 text-xs font-semibold text-rose-100 ring-1 ring-rose-400/40 transition hover:bg-rose-500/35"
           >
             打开系统语言设置
+          </button>
+        </div>
+      )}
+
+      {!status.is_elevated && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <div className="flex items-center gap-2.5">
+            <ShieldAlert className="h-5 w-5 shrink-0 text-amber-400" />
+            <div>
+              <div className="font-semibold">当前以普通权限运行（游戏内快捷键可能无响应）</div>
+              <div className="text-xs text-amber-200/80">
+                国服云顶之弈客户端通常以管理员权限运行，普通权限程序在游戏窗口前台时会被 Windows UIPI 拦截全局快捷键。
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRestartAsAdmin}
+            className="rounded-lg bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-100 ring-1 ring-amber-400/40 transition hover:bg-amber-500/35"
+          >
+            以管理员身份重启
           </button>
         </div>
       )}

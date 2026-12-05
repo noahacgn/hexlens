@@ -177,6 +177,14 @@ export default function App() {
     [config, handleSaveConfig],
   );
 
+  const handleRestartAsAdmin = useCallback(async () => {
+    try {
+      await api.restartAsAdmin();
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }, [notify]);
+
   if (!config || !status || !summary) {
     return (
       <div className="flex h-screen items-center justify-center bg-[#090d14] text-sm text-slate-400">
@@ -211,6 +219,7 @@ export default function App() {
             onPreviewOverlay={(res) => api.previewOverlay(res)}
             onOpenLanguageSettings={() => api.openWindowsLanguageSettings()}
             onOpenDataDir={() => api.openDataDirectory()}
+            onRestartAsAdmin={handleRestartAsAdmin}
             onGoCalibration={() => setTab("calibration")}
             onGoSettings={() => setTab("settings")}
           />

@@ -285,4 +285,5 @@ pub struct SystemStatus {
     pub hotkey: String,
     pub hotkey_active: bool,
     pub hotkey_error: Option<String>,
+    pub is_elevated: bool,
 }
