@@ -26,8 +26,8 @@ export default function OverlayApp() {
   return (
     <div className="pointer-events-none relative h-screen w-screen overflow-hidden bg-transparent select-none">
       {payload.slots.map((slot) => {
-        const leftPct = Math.min(Math.max(slot.badge_anchor[0] * 100, 1), 94);
-        const topPct = Math.min(Math.max(slot.badge_anchor[1] * 100, 1), 92);
+        const leftPct = Math.min(Math.max(slot.badge_anchor[0] * 100, 4), 96);
+        const topPct = Math.min(Math.max(slot.badge_anchor[1] * 100, 6), 98);
         const tags = slot.tags.slice(0, 2).map(formatTagLabel);
         const roundsText =
           slot.rounds.length > 0 && slot.rounds.length < 3
@@ -36,54 +36,56 @@ export default function OverlayApp() {
 
         return (
           <div key={`${payload.run_id}-${slot.slot_index}`}>
-            {/* 评级徽章 + 极简附注（水平居中悬浮在每张卡片上方） */}
+            {/* 评级徽章 + 极简附注（外层负责锚点定位，内层负责入场动效，避免动画 transform 覆盖居中偏移） */}
             <div
-              className="animate-overlay-in absolute"
+              className="absolute w-max"
               style={{
                 left: `${leftPct}%`,
                 top: `${topPct}%`,
                 transform: "translate(-50%, -100%)",
               }}
             >
-              {payload.show_annotation ? (
-                <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#090e1a]/92 px-2.5 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.65)] backdrop-blur-md">
-                  <TierBadge tier={slot.tier} size="lg" />
-                  <div className="min-w-0 max-w-[190px] pr-0.5">
-                    <div className="truncate text-sm font-bold leading-snug text-white">
-                      {slot.matched_name ?? "未匹配"}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] leading-tight text-slate-300">
-                      {slot.matched_name ? (
-                        <>
-                          {tags.length > 0 && (
-                            <span className="rounded bg-cyan-500/20 px-1 py-0.2 text-cyan-200">
-                              {tags.join("·")}
-                            </span>
-                          )}
-                          {roundsText && (
-                            <span className="rounded bg-amber-400/20 px-1 py-0.2 text-amber-200">
-                              {roundsText}
-                            </span>
-                          )}
-                          {slot.confidence < 0.85 && (
-                            <span className="text-amber-300/90">
-                              {Math.round(slot.confidence * 100)}%
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="truncate text-amber-300/90">
-                          OCR: {slot.raw_ocr || "空"}
-                        </span>
-                      )}
+              <div className="animate-overlay-in origin-bottom">
+                {payload.show_annotation ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#090e1a]/92 px-2.5 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.65)] backdrop-blur-md">
+                    <TierBadge tier={slot.tier} size="lg" />
+                    <div className="min-w-0 max-w-[190px] pr-0.5">
+                      <div className="truncate text-sm font-bold leading-snug text-white">
+                        {slot.matched_name ?? "未匹配"}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] leading-tight text-slate-300">
+                        {slot.matched_name ? (
+                          <>
+                            {tags.length > 0 && (
+                              <span className="rounded bg-cyan-500/20 px-1 py-0.2 text-cyan-200">
+                                {tags.join("·")}
+                              </span>
+                            )}
+                            {roundsText && (
+                              <span className="rounded bg-amber-400/20 px-1 py-0.2 text-amber-200">
+                                {roundsText}
+                              </span>
+                            )}
+                            {slot.confidence < 0.85 && (
+                              <span className="text-amber-300/90">
+                                {Math.round(slot.confidence * 100)}%
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="truncate text-amber-300/90">
+                            OCR: {slot.raw_ocr || "空"}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-white/20 bg-[#090e1a]/88 p-1 shadow-[0_8px_24px_rgba(0,0,0,0.65)]">
-                  <TierBadge tier={slot.tier} size="lg" />
-                </div>
-              )}
+                ) : (
+                  <div className="rounded-xl border border-white/20 bg-[#090e1a]/88 p-1 shadow-[0_8px_24px_rgba(0,0,0,0.65)]">
+                    <TierBadge tier={slot.tier} size="lg" />
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* 可选调试识别框 */}
