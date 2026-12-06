@@ -179,6 +179,97 @@ pub fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
 }
 
+/// 标准化强化符文描述文本：剔除成对 HTML 标签（如 `<br>`）与标点空白，仅保留中文与字母数字。
+/// 排除 `丨`（U+4E28，TFT 字体中的数字 `1` 常被 Windows OCR 误识为该竖线符号）。
+pub fn normalize_description_text(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '<' {
+            if let Some(close_rel) = chars[i + 1..]
+                .iter()
+                .take(24)
+                .position(|&c| c == '>' || c == '<')
+            {
+                if chars[i + 1 + close_rel] == '>' {
+                    i += close_rel + 2;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        let mapped = match ch {
+            'Ａ'..='Ｚ' => char::from_u32(ch as u32 - 0xFF21 + 'A' as u32).unwrap_or(ch),
+            'ａ'..='ｚ' => char::from_u32(ch as u32 - 0xFF41 + 'A' as u32).unwrap_or(ch),
+            '０'..='９' => char::from_u32(ch as u32 - 0xFF10 + '0' as u32).unwrap_or(ch),
+            _ => ch,
+        };
+
+        if mapped.is_ascii_alphanumeric() || (is_cjk(mapped) && mapped != '丨') {
+            out.push(mapped.to_ascii_uppercase());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 基于卡片正文描述的兜底匹配（仅在标题多通道 OCR 均未达到高置信度时触发）。
+/// 使用线性单调阶位评分，保留细微数值差异（如 `2费` vs `3费`）的区分能力。
+pub fn match_augment_by_description<'a>(
+    raw_ocr: &str,
+    detected_rarity: AugmentRarity,
+    records: &'a [AugmentRecord],
+) -> Option<MatchCandidate<'a>> {
+    let query = normalize_description_text(raw_ocr);
+    let q_len = query.chars().count();
+    if q_len < 6 {
+        return None;
+    }
+
+    let mut best: Option<MatchCandidate<'a>> = None;
+
+    for record in records {
+        let target = normalize_description_text(&record.description);
+        let t_len = target.chars().count();
+        if t_len < 6 {
+            continue;
+        }
+
+        let mut sim = normalized_similarity(&query, &target);
+        if q_len >= 12 && t_len > q_len + 6 {
+            let prefix: String = target.chars().take(q_len).collect();
+            sim = sim.max(normalized_similarity(&query, &prefix) * 0.92);
+        }
+
+        let rarity_match = classify_rarity(detected_rarity, record.rarity);
+        let score = match rarity_match {
+            RarityMatch::Exact => sim * 0.90 + 0.04,
+            RarityMatch::Unknown => sim * 0.90,
+            RarityMatch::Mismatch => (sim * 0.85 - 0.06).max(0.0),
+        };
+
+        if let Some(ref current) = best {
+            if score > current.confidence {
+                best = Some(MatchCandidate {
+                    record,
+                    confidence: score,
+                });
+            }
+        } else {
+            best = Some(MatchCandidate {
+                record,
+                confidence: score,
+            });
+        }
+    }
+
+    best.filter(|m| m.confidence >= 0.65)
+}
+
 pub fn match_augment<'a>(
     raw_ocr: &str,
     detected_rarity: AugmentRarity,
@@ -568,5 +659,39 @@ mod tests {
             );
             assert_eq!(matched.confidence, 1.0);
         }
+    }
+
+    #[test]
+    fn matches_augment_by_description_and_distinguishes_numeric_variants() {
+        let dataset = crate::data::seed::load_seed_dataset();
+
+        // “一二二三”在数字 1 被误识为 丨 / | 时仍可精准兜底命中
+        let m1 = match_augment_by_description(
+            "获得2个丨费弈子、2个2费弈子和|个3费弈子。",
+            AugmentRarity::Silver,
+            &dataset.augments,
+        )
+        .expect("应通过描述命中一二二三");
+        assert_eq!(m1.record.name, "一二二三");
+        assert!(m1.confidence >= 0.85);
+
+        // 线性单调打分应严格区分“弈子配送”（2费）与“弈子配送+”（3费）
+        let m2 = match_augment_by_description(
+            "获得3个2费弈子。在6个回合后，再获得3个。",
+            AugmentRarity::Silver,
+            &dataset.augments,
+        )
+        .expect("应通过描述命中弈子配送");
+        assert_eq!(m2.record.name, "弈子配送");
+
+        // 带 HTML <br> 标签与未闭合尖括号噪声时正常归一化
+        assert_eq!(
+            normalize_description_text("回合开始时：变化。<br><br>获得<1件装备。"),
+            "回合开始时变化获得1件装备"
+        );
+
+        // 过短或无关噪声必须拒绝，避免非选符文界面误触发
+        assert!(match_augment_by_description("请选择", AugmentRarity::Silver, &dataset.augments).is_none());
+        assert!(match_augment_by_description("点击开始匹配游戏房间", AugmentRarity::Silver, &dataset.augments).is_none());
     }
 }

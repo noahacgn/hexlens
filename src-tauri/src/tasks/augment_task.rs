@@ -5,14 +5,15 @@ use image::RgbaImage;
 use tracing::{debug, info};
 
 use crate::capture::preprocess::{
-    collapse_tiled_ocr_text, crop_relative, detect_augment_rarity, prepare_ocr_normalized,
-    prepare_ocr_tiled_line,
+    collapse_tiled_ocr_text, crop_relative, derive_description_box, detect_augment_rarity,
+    prepare_ocr_anchored_line, prepare_ocr_description, prepare_ocr_normalized,
+    prepare_ocr_tiled_line, strip_anchored_ocr_text, ANCHOR_CHAR,
 };
 use crate::models::{
     AppConfig, AugmentDataset, AugmentRarity, AugmentSlotRegion, RecognitionRunResult,
     SlotRecognitionResult,
 };
-use crate::ocr::matcher::match_augment;
+use crate::ocr::matcher::{match_augment, match_augment_by_description};
 use crate::ocr::{OcrError, OcrSession};
 use crate::tasks::RecognitionTask;
 
@@ -65,13 +66,15 @@ pub fn run_with_regions(
 
         // 惰性多通道自适应：
         // 1) 1080p 黄金字号归一化（h=38, CatmullRom）；
-        // 2) 白底黑字平铺成完整文本行（专攻“盲盒”等 2 字短标题）；
-        // 3) 2K 原始字号尺度（h=56）兜底。
+        // 2) 白底黑字平铺成完整文本行（专攻“盲盒”等 2 字短标题与罗马数字后缀）；
+        // 3) 字符切分 + 几何锚点“页”插值（专攻“一二二三”“一，二，五！”等纯横画/极简笔画标题）；
+        // 4) 2K 原始字号尺度（h=56）兜底；
+        // 5) 若标题全通道置信度仍低于 0.72，惰性裁剪卡片正文描述区进行描述匹配兜底。
         let mut best_raw = String::new();
         let mut best_match = None;
         let mut best_score = 0.0f32;
 
-        for pass in 0..3 {
+        for pass in 0..4 {
             let text = match pass {
                 0 => {
                     let img = prepare_ocr_normalized(&name_crop, 38);
@@ -81,6 +84,11 @@ pub fn run_with_regions(
                     let img = prepare_ocr_tiled_line(&name_crop, 3);
                     let tiled_raw = session.recognize(&img)?;
                     collapse_tiled_ocr_text(&tiled_raw, 3)
+                }
+                2 => {
+                    let img = prepare_ocr_anchored_line(&name_crop);
+                    let anchored_raw = session.recognize(&img)?;
+                    strip_anchored_ocr_text(&anchored_raw, ANCHOR_CHAR)
                 }
                 _ => {
                     let img = prepare_ocr_normalized(&name_crop, 56);
@@ -106,6 +114,27 @@ pub fn run_with_regions(
                     best_score
                 );
                 break;
+            }
+        }
+
+        if best_score < 0.72 {
+            let desc_box = derive_description_box(region.name_box);
+            let desc_crop = crop_relative(image, desc_box);
+            let desc_img = prepare_ocr_description(&desc_crop);
+            let desc_text = session.recognize(&desc_img)?;
+            if let Some(desc_match) =
+                match_augment_by_description(&desc_text, detected_rarity, &dataset.augments)
+            {
+                if desc_match.confidence > best_score {
+                    debug!(
+                        "槽位 {} 触发描述区兜底命中: '{}' ({:.2})",
+                        idx, desc_match.record.name, desc_match.confidence
+                    );
+                    if best_raw.is_empty() && !desc_text.is_empty() {
+                        best_raw = format!("描述:{desc_text}");
+                    }
+                    best_match = Some(desc_match);
+                }
             }
         }
 
@@ -231,5 +260,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn windows_ocr_anchored_pass_recognizes_horizontal_only_title() {
+        if !check_ocr_status().available {
+            return;
+        }
+        // 在暗底上纯几何绘制“一二二三”四个纯横画汉字，验证锚点插值通道不依赖外部图片即可稳定识别
+        let mut crop = image::RgbaImage::from_pixel(260, 60, image::Rgba([8, 6, 20, 255]));
+        let fg = image::Rgba([238, 232, 206, 255]);
+        let mut draw_bar = |x0: u32, x1: u32, y0: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    crop.put_pixel(x, y, fg);
+                }
+            }
+        };
+        // 一
+        draw_bar(42, 74, 28, 33);
+        // 二
+        draw_bar(82, 110, 19, 24);
+        draw_bar(78, 114, 38, 43);
+        // 二
+        draw_bar(122, 150, 19, 24);
+        draw_bar(118, 154, 38, 43);
+        // 三
+        draw_bar(160, 190, 17, 22);
+        draw_bar(163, 187, 28, 33);
+        draw_bar(158, 192, 39, 44);
+
+        let session = OcrSession::new_zh().expect("init zh ocr");
+        let anchored_img = prepare_ocr_anchored_line(&crop);
+        let anchored_raw = session.recognize(&anchored_img).expect("ocr anchored");
+        let stripped = strip_anchored_ocr_text(&anchored_raw, ANCHOR_CHAR);
+        assert_eq!(stripped, "一二二三", "raw={anchored_raw}");
     }
 }
