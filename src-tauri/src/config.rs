@@ -5,12 +5,13 @@ use thiserror::Error;
 use tracing::{info, warn};
 
 use crate::hotkey::{normalize_hotkey, DEFAULT_HOTKEY};
-use crate::models::{default_augment_regions, AppConfig};
+use crate::models::{default_armory_region, default_augment_regions, AppConfig};
 
 const APP_DIR_NAME: &str = "HexLens";
 const PORTABLE_DATA_DIR: &str = "hexlens-data";
 const CONFIG_FILE_NAME: &str = "config.json";
-const CACHE_FILE_NAME: &str = "augments_cache.json";
+const AUGMENTS_CACHE_FILE_NAME: &str = "augments_cache.json";
+const ITEMS_CACHE_FILE_NAME: &str = "items_cache.json";
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -78,8 +79,12 @@ impl StoragePaths {
         self.base_dir.join(CONFIG_FILE_NAME)
     }
 
-    pub fn cache_path(&self) -> PathBuf {
-        self.base_dir.join(CACHE_FILE_NAME)
+    pub fn augments_cache_path(&self) -> PathBuf {
+        self.base_dir.join(AUGMENTS_CACHE_FILE_NAME)
+    }
+
+    pub fn items_cache_path(&self) -> PathBuf {
+        self.base_dir.join(ITEMS_CACHE_FILE_NAME)
     }
 
     pub fn load_config(&self) -> AppConfig {
@@ -128,6 +133,18 @@ fn sanitize_config(cfg: &mut AppConfig) {
             region.badge_anchor[0] = region.badge_anchor[0].clamp(0.0, 1.0);
             region.badge_anchor[1] = region.badge_anchor[1].clamp(0.0, 1.0);
         }
+    }
+    cfg.armory_region.panel_box = cfg.armory_region.panel_box.normalized();
+    cfg.armory_region.name_band = cfg.armory_region.name_band.normalized();
+    if cfg.armory_region.panel_box.width() < 0.20 || cfg.armory_region.panel_box.height() < 0.05 {
+        cfg.armory_region = default_armory_region();
+    } else {
+        if cfg.armory_region.name_band.width() < 0.15
+            || cfg.armory_region.name_band.height() < 0.015
+        {
+            cfg.armory_region.name_band = default_armory_region().name_band;
+        }
+        cfg.armory_region.badge_y = cfg.armory_region.badge_y.clamp(0.05, 0.98);
     }
     if cfg.process_names.is_empty() && cfg.window_titles.is_empty() {
         let def = AppConfig::default();

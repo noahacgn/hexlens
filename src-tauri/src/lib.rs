@@ -15,6 +15,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use image::ImageFormat;
+use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -23,16 +24,24 @@ use tracing::{error, info, warn};
 
 use crate::capture::{capture_game_frame, find_game_window};
 use crate::config::StoragePaths;
-use crate::data::{fetch_latest_dataset, AugmentRepository};
+use crate::data::{fetch_latest_datasets, DatasetRepository};
 use crate::hotkey::{format_register_error, normalize_hotkey};
 use crate::models::{
-    default_augment_regions, AppConfig, AugmentRecord, AugmentSlotRegion, CalibrationSnapshot,
-    DatasetSummary, RecognitionRunResult, SystemStatus,
+    default_armory_region, default_augment_regions, AppConfig, ArmoryRegion, AugmentRecord,
+    AugmentSlotRegion, CalibrationSnapshot, DatasetsSummary, ItemRecord, RecognitionRunResult,
+    SystemStatus,
 };
 use crate::ocr::check_ocr_status;
 use crate::overlay::OverlayController;
-use crate::tasks::augment_task::{run_with_regions, AugmentRecognitionTask};
-use crate::tasks::RecognitionTask;
+use crate::tasks::augment_task::run_with_regions;
+use crate::tasks::item_task::run_with_armory_region;
+use crate::tasks::recognize_auto;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncDatasetsResult {
+    pub summary: DatasetsSummary,
+    pub warning: Option<String>,
+}
 
 struct HotkeyStatus {
     active: bool,
@@ -43,7 +52,7 @@ struct HotkeyStatus {
 pub struct AppState {
     storage: StoragePaths,
     config: RwLock<AppConfig>,
-    repository: RwLock<AugmentRepository>,
+    repository: RwLock<DatasetRepository>,
     last_recognition: Mutex<Option<RecognitionRunResult>>,
     hotkey_status: Mutex<HotkeyStatus>,
     is_recognizing: AtomicBool,
@@ -133,7 +142,7 @@ async fn execute_live_recognition(app: &AppHandle) -> Result<RecognitionRunResul
     }
 
     let cfg = state.snapshot_config();
-    let dataset = state.repository.read().unwrap().dataset().clone();
+    let datasets = state.repository.read().unwrap().snapshot_bundle();
 
     let (result, window_rect) = tokio::task::spawn_blocking(move || {
         let captured = capture_game_frame(&cfg).map_err(|e| e.to_string())?;
@@ -142,40 +151,73 @@ async fn execute_live_recognition(app: &AppHandle) -> Result<RecognitionRunResul
         } else {
             captured.window.title.clone()
         };
-        let task = AugmentRecognitionTask;
-        let run_result = task
-            .execute_on_image(&captured.image, &cfg, &dataset, window_title, false)
-            .map_err(|e| e.to_string())?;
+        let run_result =
+            recognize_auto(&captured.image, &cfg, &datasets, window_title, false)
+                .map_err(|e| e.to_string())?;
         Ok::<_, String>((run_result, captured.window.rect))
     })
     .await
     .map_err(|e| format!("识别任务执行异常: {e}"))??;
 
-    {
+    if result.task_id != "none" {
         let mut last = state.last_recognition.lock().unwrap();
         *last = Some(result.clone());
+        let _ = app.emit("hexlens://recognition-updated", &result);
     }
 
     let cfg_latest = state.snapshot_config();
-    state
-        .overlay
-        .show(app, Some(window_rect), result.slots.clone(), &cfg_latest);
-    let _ = app.emit("hexlens://recognition-updated", &result);
+    state.overlay.show(
+        app,
+        Some(window_rect),
+        result.task_id.clone(),
+        result.slots.clone(),
+        result.notice.clone(),
+        &cfg_latest,
+    );
 
     Ok(result)
 }
 
-async fn execute_dataset_sync(app: &AppHandle) -> Result<DatasetSummary, String> {
+async fn execute_datasets_sync(app: &AppHandle) -> Result<SyncDatasetsResult, String> {
     let state = app.state::<AppState>();
     let cfg = state.snapshot_config();
-    let fresh = fetch_latest_dataset(&cfg).await.map_err(|e| e.to_string())?;
-    let summary = {
+    let outcome = fetch_latest_datasets(&cfg).await;
+
+    let mut warnings = Vec::new();
+    let mut updated_any = false;
+
+    {
         let mut repo = state.repository.write().unwrap();
-        repo.replace_and_persist(&state.storage, fresh)
-            .map_err(|e| e.to_string())?
-    };
+        match outcome.augments {
+            Ok(fresh_augs) => match repo.replace_augments_and_persist(&state.storage, fresh_augs) {
+                Ok(_) => updated_any = true,
+                Err(e) => warnings.push(format!("符文缓存写入失败: {e}")),
+            },
+            Err(e) => warnings.push(format!("强化符文同步失败: {e}")),
+        }
+
+        match outcome.items {
+            Ok(fresh_items) => match repo.replace_items_and_persist(&state.storage, fresh_items) {
+                Ok(_) => updated_any = true,
+                Err(e) => warnings.push(format!("装备缓存写入失败: {e}")),
+            },
+            Err(e) => warnings.push(format!("装备数据同步失败: {e}")),
+        }
+    }
+
+    if !updated_any {
+        return Err(warnings.join("；"));
+    }
+
+    let summary = state.repository.read().unwrap().summary();
     let _ = app.emit("hexlens://dataset-updated", &summary);
-    Ok(summary)
+    let warning = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("；"))
+    };
+
+    Ok(SyncDatasetsResult { summary, warning })
 }
 
 #[tauri::command]
@@ -334,23 +376,33 @@ fn reset_default_regions() -> Vec<AugmentSlotRegion> {
 }
 
 #[tauri::command]
+fn reset_default_armory_region() -> ArmoryRegion {
+    default_armory_region()
+}
+
+#[tauri::command]
 fn get_system_status(state: State<'_, AppState>) -> SystemStatus {
     state.build_system_status()
 }
 
 #[tauri::command]
-fn get_dataset_summary(state: State<'_, AppState>) -> DatasetSummary {
+fn get_datasets_summary(state: State<'_, AppState>) -> DatasetsSummary {
     state.repository.read().unwrap().summary()
 }
 
 #[tauri::command]
 fn list_augments(state: State<'_, AppState>) -> Vec<AugmentRecord> {
-    state.repository.read().unwrap().dataset().augments.clone()
+    state.repository.read().unwrap().augments().augments.clone()
 }
 
 #[tauri::command]
-async fn sync_dataset(app: AppHandle) -> Result<DatasetSummary, String> {
-    execute_dataset_sync(&app).await
+fn list_items(state: State<'_, AppState>) -> Vec<ItemRecord> {
+    state.repository.read().unwrap().items().items.clone()
+}
+
+#[tauri::command]
+async fn sync_datasets(app: AppHandle) -> Result<SyncDatasetsResult, String> {
+    execute_datasets_sync(&app).await
 }
 
 #[tauri::command]
@@ -372,7 +424,14 @@ fn hide_overlay(app: AppHandle, state: State<'_, AppState>) {
 fn preview_overlay(app: AppHandle, state: State<'_, AppState>, result: RecognitionRunResult) {
     let cfg = state.snapshot_config();
     let rect = find_game_window(&cfg).map(|w| w.rect);
-    state.overlay.show(&app, rect, result.slots, &cfg);
+    state.overlay.show(
+        &app,
+        rect,
+        result.task_id,
+        result.slots,
+        result.notice,
+        &cfg,
+    );
 }
 
 #[tauri::command]
@@ -415,12 +474,20 @@ async fn recognize_image_base64(
     app: AppHandle,
     state: State<'_, AppState>,
     image_base64: String,
+    mode: Option<String>,
     regions: Option<Vec<AugmentSlotRegion>>,
+    armory_region: Option<ArmoryRegion>,
     show_on_overlay: bool,
 ) -> Result<RecognitionRunResult, String> {
-    let cfg = state.snapshot_config();
-    let active_regions = regions.unwrap_or_else(|| cfg.augment_regions.clone());
-    let dataset = state.repository.read().unwrap().dataset().clone();
+    let mut cfg = state.snapshot_config();
+    if let Some(r) = regions {
+        cfg.augment_regions = r;
+    }
+    if let Some(ar) = armory_region {
+        cfg.armory_region = ar;
+    }
+    let datasets = state.repository.read().unwrap().snapshot_bundle();
+    let active_mode = mode.unwrap_or_else(|| "auto".to_string());
 
     let result = tokio::task::spawn_blocking(move || {
         let payload = image_base64
@@ -434,30 +501,48 @@ async fn recognize_image_base64(
             .map_err(|e| format!("图片解析失败（支持 PNG/JPG/BMP/WebP）: {e}"))?
             .to_rgba8();
 
-        run_with_regions(
-            &decoded,
-            &active_regions,
-            &dataset,
-            "本地截图模拟".to_string(),
-            true,
-        )
-        .map_err(|e| e.to_string())
+        match active_mode.as_str() {
+            "augment" => run_with_regions(
+                &decoded,
+                &cfg.augment_regions,
+                &datasets.augments,
+                "本地截图模拟".to_string(),
+                true,
+            )
+            .map_err(|e| e.to_string()),
+            "item" => run_with_armory_region(
+                &decoded,
+                &cfg.armory_region,
+                &datasets.items,
+                "本地截图模拟".to_string(),
+                true,
+                true,
+            )
+            .map_err(|e| e.to_string()),
+            _ => recognize_auto(&decoded, &cfg, &datasets, "本地截图模拟".to_string(), true)
+                .map_err(|e| e.to_string()),
+        }
     })
     .await
     .map_err(|e| format!("模拟识别异常: {e}"))??;
 
-    {
+    if result.task_id != "none" {
         let mut last = state.last_recognition.lock().unwrap();
         *last = Some(result.clone());
+        let _ = app.emit("hexlens://recognition-updated", &result);
     }
 
-    let _ = app.emit("hexlens://recognition-updated", &result);
-
     if show_on_overlay {
-        let rect = find_game_window(&cfg).map(|w| w.rect);
-        state
-            .overlay
-            .show(&app, rect, result.slots.clone(), &cfg);
+        let cfg_latest = state.snapshot_config();
+        let rect = find_game_window(&cfg_latest).map(|w| w.rect);
+        state.overlay.show(
+            &app,
+            rect,
+            result.task_id.clone(),
+            result.slots.clone(),
+            result.notice.clone(),
+            &cfg_latest,
+        );
     }
 
     Ok(result)
@@ -568,7 +653,7 @@ fn open_data_directory(state: State<'_, AppState>) -> Result<(), String> {
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "打开 HexLens 主界面", true, None::<&str>)?;
-    let trigger_item = MenuItem::with_id(app, "trigger", "立即识别强化符文", true, None::<&str>)?;
+    let trigger_item = MenuItem::with_id(app, "trigger", "立即识别（符文 / 装备）", true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, "hide_overlay", "隐藏悬浮标签", true, None::<&str>)?;
     let sync_item = MenuItem::with_id(app, "sync", "刷新 MetaTFT 数据", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
@@ -607,7 +692,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "sync" => {
                 let app_clone = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(err) = execute_dataset_sync(&app_clone).await {
+                    if let Err(err) = execute_datasets_sync(&app_clone).await {
                         let _ = app_clone.emit("hexlens://error", err);
                     }
                 });
@@ -654,7 +739,7 @@ pub fn run() {
 
     let storage = StoragePaths::resolve().expect("无法初始化 HexLens 本地存储目录");
     let initial_config = storage.load_config();
-    let repository = AugmentRepository::load_initial(&storage);
+    let repository = DatasetRepository::load_initial(&storage);
     let auto_sync = initial_config.auto_sync_on_startup;
     let initial_hotkey = initial_config.hotkey.clone();
 
@@ -705,8 +790,15 @@ pub fn run() {
             if auto_sync {
                 let app_clone = handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(err) = execute_dataset_sync(&app_clone).await {
-                        warn!("启动后台同步 MetaTFT 数据失败（将继续使用本地缓存/种子数据）: {}", err);
+                    match execute_datasets_sync(&app_clone).await {
+                        Ok(res) => {
+                            if let Some(w) = res.warning {
+                                warn!("启动后台同步部分告警: {}", w);
+                            }
+                        }
+                        Err(err) => {
+                            warn!("启动后台同步 MetaTFT 数据失败（将继续使用本地缓存/种子数据）: {}", err);
+                        }
                     }
                 });
             }
@@ -736,10 +828,12 @@ pub fn run() {
             update_hotkey,
             set_hotkey_paused,
             reset_default_regions,
+            reset_default_armory_region,
             get_system_status,
-            get_dataset_summary,
+            get_datasets_summary,
             list_augments,
-            sync_dataset,
+            list_items,
+            sync_datasets,
             get_last_recognition,
             trigger_recognition,
             hide_overlay,

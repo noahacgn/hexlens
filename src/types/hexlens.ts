@@ -12,6 +12,12 @@ export interface AugmentSlotRegion {
   badge_anchor: [number, number];
 }
 
+export interface ArmoryRegion {
+  panel_box: RelativeBox;
+  name_band: RelativeBox;
+  badge_y: number;
+}
+
 export interface AppConfig {
   hotkey: string;
   overlay_duration_secs: number;
@@ -24,9 +30,19 @@ export interface AppConfig {
   process_names: string[];
   window_titles: string[];
   augment_regions: AugmentSlotRegion[];
+  armory_region: ArmoryRegion;
 }
 
 export type AugmentRarity = "Silver" | "Gold" | "Prismatic" | "Unknown";
+
+export type ItemCategory =
+  | "Artifact"
+  | "Radiant"
+  | "Craftable"
+  | "Emblem"
+  | "Support"
+  | "Component"
+  | "Other";
 
 export interface AugmentRecord {
   api_name: string;
@@ -36,6 +52,22 @@ export interface AugmentRecord {
   rarity: AugmentRarity;
   tags: string[];
   rounds: string[];
+  description: string;
+  icon_url: string;
+}
+
+export interface ItemRecord {
+  api_name: string;
+  name: string;
+  aliases: string[];
+  tier: string;
+  tier_score: number;
+  category: ItemCategory;
+  avg_place: number;
+  top4_rate: number;
+  win_rate: number;
+  frequency: number;
+  sample_count: number;
   description: string;
   icon_url: string;
 }
@@ -60,6 +92,16 @@ export interface DatasetSummary {
   is_seed_fallback: boolean;
 }
 
+export interface DatasetsSummary {
+  augments: DatasetSummary;
+  items: DatasetSummary;
+}
+
+export interface SyncDatasetsResult {
+  summary: DatasetsSummary;
+  warning: string | null;
+}
+
 export interface WindowRect {
   x: number;
   y: number;
@@ -76,6 +118,11 @@ export interface SlotRecognitionResult {
   api_name: string | null;
   tier: string;
   rarity: AugmentRarity;
+  item_category?: ItemCategory | null;
+  avg_place?: number | null;
+  top4_rate?: number | null;
+  win_rate?: number | null;
+  frequency?: number | null;
   tags: string[];
   rounds: string[];
   description: string;
@@ -93,15 +140,18 @@ export interface RecognitionRunResult {
   image_height: number;
   slots: SlotRecognitionResult[];
   from_sample: boolean;
+  notice?: string | null;
 }
 
 export interface OverlayPayload {
   visible: boolean;
   run_id: number;
+  task_id: string;
   show_annotation: boolean;
   show_debug_boxes: boolean;
   duration_secs: number;
   slots: SlotRecognitionResult[];
+  notice?: string | null;
 }
 
 export interface CalibrationSnapshot {
@@ -142,6 +192,26 @@ export const RARITY_LABELS: Record<AugmentRarity, string> = {
   Unknown: "未知",
 };
 
+export const ITEM_CATEGORY_LABELS: Record<ItemCategory, string> = {
+  Artifact: "神器",
+  Radiant: "光明",
+  Craftable: "成装",
+  Emblem: "纹章",
+  Support: "辅助",
+  Component: "散件",
+  Other: "特殊",
+};
+
 export function formatTagLabel(tag: string): string {
   return TAG_LABELS[tag.toLowerCase()] ?? tag;
+}
+
+export function formatAvgPlace(avg: number | null | undefined): string {
+  if (avg == null || Number.isNaN(avg)) return "--";
+  return avg.toFixed(2);
+}
+
+export function formatPercent(rate: number | null | undefined, digits = 0): string {
+  if (rate == null || Number.isNaN(rate)) return "--";
+  return `${(rate * 100).toFixed(digits)}%`;
 }

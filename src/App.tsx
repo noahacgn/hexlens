@@ -8,9 +8,11 @@ import { api } from "./lib/api";
 import { formatHotkeyLabel } from "./lib/hotkey";
 import type {
   AppConfig,
+  ArmoryRegion,
   AugmentRecord,
   AugmentSlotRegion,
-  DatasetSummary,
+  DatasetsSummary,
+  ItemRecord,
   RecognitionRunResult,
   SystemStatus,
 } from "./types/hexlens";
@@ -24,8 +26,9 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>("dashboard");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
-  const [summary, setSummary] = useState<DatasetSummary | null>(null);
+  const [summary, setSummary] = useState<DatasetsSummary | null>(null);
   const [augments, setAugments] = useState<AugmentRecord[]>([]);
+  const [items, setItems] = useState<ItemRecord[]>([]);
   const [lastResult, setLastResult] = useState<RecognitionRunResult | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [recognizing, setRecognizing] = useState(false);
@@ -43,17 +46,19 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [cfg, st, sum, list, last] = await Promise.all([
+      const [cfg, st, sum, augList, itemList, last] = await Promise.all([
         api.getConfig(),
         api.getSystemStatus(),
-        api.getDatasetSummary(),
+        api.getDatasetsSummary(),
         api.listAugments(),
+        api.listItems(),
         api.getLastRecognition(),
       ]);
       setConfig(cfg);
       setStatus(st);
       setSummary(sum);
-      setAugments(list);
+      setAugments(augList);
+      setItems(itemList);
       setLastResult(last);
     } catch (err) {
       notify(`初始化加载失败: ${err}`, true);
@@ -68,19 +73,26 @@ export default function App() {
   useEffect(() => {
     const unlisteners: (() => void)[] = [];
 
-    api.onRecognitionUpdated((res) => {
-      setLastResult(res);
-    }).then((u) => unlisteners.push(u));
+    api
+      .onRecognitionUpdated((res) => {
+        setLastResult(res);
+      })
+      .then((u) => unlisteners.push(u));
 
-    api.onDatasetUpdated(async (nextSummary) => {
-      setSummary(nextSummary);
-      const list = await api.listAugments();
-      setAugments(list);
-    }).then((u) => unlisteners.push(u));
+    api
+      .onDatasetUpdated(async (nextSummary) => {
+        setSummary(nextSummary);
+        const [augList, itemList] = await Promise.all([api.listAugments(), api.listItems()]);
+        setAugments(augList);
+        setItems(itemList);
+      })
+      .then((u) => unlisteners.push(u));
 
-    api.onStatusError((msg) => {
-      notify(msg, true);
-    }).then((u) => unlisteners.push(u));
+    api
+      .onStatusError((msg) => {
+        notify(msg, true);
+      })
+      .then((u) => unlisteners.push(u));
 
     return () => {
       for (const u of unlisteners) u();
@@ -104,13 +116,18 @@ export default function App() {
   const handleSync = useCallback(async () => {
     setSyncing(true);
     try {
-      const nextSummary = await api.syncDataset();
-      setSummary(nextSummary);
-      const list = await api.listAugments();
-      setAugments(list);
-      notify(
-        `同步成功：${nextSummary.tft_set}（共 ${nextSummary.total_count} 条强化符文）`,
-      );
+      const res = await api.syncDatasets();
+      setSummary(res.summary);
+      const [augList, itemList] = await Promise.all([api.listAugments(), api.listItems()]);
+      setAugments(augList);
+      setItems(itemList);
+      if (res.warning) {
+        notify(`部分同步完成：${res.warning}`, true);
+      } else {
+        notify(
+          `同步成功：${res.summary.augments.tft_set}（符文 ${res.summary.augments.total_count} 条 · 装备 ${res.summary.items.total_count} 件）`,
+        );
+      }
     } catch (err) {
       notify(`同步失败：${err}`, true);
     } finally {
@@ -122,8 +139,13 @@ export default function App() {
     setRecognizing(true);
     try {
       const res = await api.triggerRecognition();
-      setLastResult(res);
-      notify(`识别完成，耗时 ${res.elapsed_ms} ms`);
+      if (res.task_id === "none") {
+        notify(res.notice ?? "未检测到强化符文或装备武器库");
+      } else {
+        setLastResult(res);
+        const label = res.task_id === "item" ? "装备" : "强化符文";
+        notify(`${label}识别完成，耗时 ${res.elapsed_ms} ms`);
+      }
     } catch (err) {
       notify(String(err), true);
     } finally {
@@ -177,6 +199,14 @@ export default function App() {
     [config, handleSaveConfig],
   );
 
+  const handleSaveArmoryRegion = useCallback(
+    async (nextArmory: ArmoryRegion) => {
+      if (!config) return;
+      await handleSaveConfig({ ...config, armory_region: nextArmory });
+    },
+    [config, handleSaveConfig],
+  );
+
   const handleRestartAsAdmin = useCallback(async () => {
     try {
       await api.restartAsAdmin();
@@ -198,8 +228,8 @@ export default function App() {
       <Sidebar
         active={tab}
         onChange={setTab}
-        tftSet={summary.tft_set}
-        patchVersion={summary.patch_version}
+        tftSet={summary.augments.tft_set}
+        patchVersion={summary.augments.patch_version || summary.items.patch_version}
         hotkey={config.hotkey}
         gameConnected={status.game_window_found}
       />
@@ -228,8 +258,11 @@ export default function App() {
         {tab === "calibration" && (
           <CalibrationPage
             regions={config.augment_regions}
+            armoryRegion={config.armory_region}
             onSaveRegions={handleSaveRegions}
-            onResetDefault={() => api.resetDefaultRegions()}
+            onSaveArmoryRegion={handleSaveArmoryRegion}
+            onResetDefaultRegions={() => api.resetDefaultRegions()}
+            onResetDefaultArmoryRegion={() => api.resetDefaultArmoryRegion()}
             onNotify={notify}
           />
         )}
@@ -237,6 +270,7 @@ export default function App() {
         {tab === "explorer" && (
           <ExplorerPage
             augments={augments}
+            items={items}
             summary={summary}
             syncing={syncing}
             onSync={handleSync}

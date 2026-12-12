@@ -38,7 +38,9 @@ impl OverlayController {
         self: &Arc<Self>,
         app: &AppHandle,
         target_rect: Option<WindowRect>,
+        task_id: String,
         slots: Vec<SlotRecognitionResult>,
+        notice: Option<String>,
         config: &AppConfig,
     ) {
         let Some(win) = app.get_webview_window("overlay") else {
@@ -59,26 +61,38 @@ impl OverlayController {
             let _ = win.set_size(PhysicalSize::new(size.width, size.height));
         }
 
+        let is_notice_only = task_id == "none" && slots.is_empty();
+        let effective_duration = if is_notice_only {
+            if config.overlay_duration_secs == 0 {
+                3
+            } else {
+                config.overlay_duration_secs.min(3)
+            }
+        } else {
+            config.overlay_duration_secs
+        };
+
         let current_run = self.run_id.fetch_add(1, Ordering::SeqCst) + 1;
         let payload = OverlayPayload {
             visible: true,
             run_id: current_run,
+            task_id,
             show_annotation: config.show_annotation,
             show_debug_boxes: config.show_debug_boxes,
-            duration_secs: config.overlay_duration_secs,
+            duration_secs: effective_duration,
             slots,
+            notice,
         };
 
         let _ = win.emit("hexlens://overlay-update", &payload);
         show_without_focus(&win);
         self.visible.store(true, Ordering::SeqCst);
 
-        if config.overlay_duration_secs > 0 {
+        if effective_duration > 0 {
             let ctrl = Arc::clone(self);
             let app_clone = app.clone();
-            let secs = config.overlay_duration_secs;
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(secs)).await;
+                tokio::time::sleep(Duration::from_secs(effective_duration)).await;
                 if ctrl.run_id.load(Ordering::SeqCst) == current_run {
                     ctrl.hide(&app_clone);
                 }
@@ -93,10 +107,12 @@ impl OverlayController {
             let empty = OverlayPayload {
                 visible: false,
                 run_id: 0,
+                task_id: String::new(),
                 show_annotation: false,
                 show_debug_boxes: false,
                 duration_secs: 0,
                 slots: Vec::new(),
+                notice: None,
             };
             let _ = win.emit("hexlens://overlay-update", &empty);
             let _ = win.hide();

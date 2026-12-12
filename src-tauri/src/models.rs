@@ -65,6 +65,26 @@ pub fn default_augment_regions() -> Vec<AugmentSlotRegion> {
     ]
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ArmoryRegion {
+    /// 武器库整个卡片区的水平与垂直范围（覆盖 3 / 4 / 5 张并排卡片）
+    pub panel_box: RelativeBox,
+    /// 卡片内装备名称文字带的垂直与水平范围（支持双行长装备名）
+    pub name_band: RelativeBox,
+    /// 悬浮评级徽章锚定 Y 坐标（相对屏幕高度）
+    pub badge_y: f32,
+}
+
+pub fn default_armory_region() -> ArmoryRegion {
+    // 基于云顶之弈 S19 国服独立客户端 16:9 实机标定（4 槽中心 0.3117 / 0.4372 / 0.5628 / 0.6883，
+    // 卡宽 0.1156、间距 0.1255，面板范围同时覆盖 3 / 4 / 5 选 1 布局）
+    ArmoryRegion {
+        panel_box: RelativeBox::new(0.180, 0.830, 0.820, 0.978),
+        name_band: RelativeBox::new(0.180, 0.896, 0.820, 0.960),
+        badge_y: 0.796,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -79,6 +99,7 @@ pub struct AppConfig {
     pub process_names: Vec<String>,
     pub window_titles: Vec<String>,
     pub augment_regions: Vec<AugmentSlotRegion>,
+    pub armory_region: ArmoryRegion,
 }
 
 impl Default for AppConfig {
@@ -105,6 +126,7 @@ impl Default for AppConfig {
                 "League of Legends (TM) Client".to_string(),
             ],
             augment_regions: default_augment_regions(),
+            armory_region: default_armory_region(),
         }
     }
 }
@@ -167,6 +189,61 @@ pub struct AugmentDataset {
     pub augments: Vec<AugmentRecord>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum ItemCategory {
+    Artifact,
+    Radiant,
+    Craftable,
+    Emblem,
+    Support,
+    Component,
+    Other,
+}
+
+impl Default for ItemCategory {
+    fn default() -> Self {
+        Self::Other
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemRecord {
+    pub api_name: String,
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub tier: String,
+    #[serde(default)]
+    pub tier_score: f32,
+    #[serde(default)]
+    pub category: ItemCategory,
+    pub avg_place: f32,
+    pub top4_rate: f32,
+    pub win_rate: f32,
+    pub frequency: f32,
+    pub sample_count: u64,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemDataset {
+    pub source: String,
+    pub tft_set: String,
+    #[serde(default)]
+    pub patch_version: String,
+    #[serde(default)]
+    pub rank_filter: String,
+    #[serde(default)]
+    pub updated_ms: i64,
+    pub synced_at: String,
+    #[serde(default)]
+    pub games_count: u64,
+    pub items: Vec<ItemRecord>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatasetSummary {
     pub source: String,
@@ -178,6 +255,12 @@ pub struct DatasetSummary {
     pub total_count: usize,
     pub tier_counts: TierCounts,
     pub is_seed_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatasetsSummary {
+    pub augments: DatasetSummary,
+    pub items: DatasetSummary,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -216,6 +299,39 @@ impl AugmentDataset {
     }
 }
 
+impl ItemDataset {
+    pub fn summary(&self, is_seed_fallback: bool) -> DatasetSummary {
+        let mut counts = TierCounts::default();
+        for item in &self.items {
+            match item.tier.as_str() {
+                "S" => counts.s += 1,
+                "A" => counts.a += 1,
+                "B" => counts.b += 1,
+                "C" => counts.c += 1,
+                "D" => counts.d += 1,
+                _ => {}
+            }
+        }
+        DatasetSummary {
+            source: self.source.clone(),
+            tft_set: self.tft_set.clone(),
+            patch_version: self.patch_version.clone(),
+            author: self.rank_filter.clone(),
+            updated_ms: self.updated_ms,
+            synced_at: self.synced_at.clone(),
+            total_count: self.items.len(),
+            tier_counts: counts,
+            is_seed_fallback,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DatasetBundle {
+    pub augments: AugmentDataset,
+    pub items: ItemDataset,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WindowRect {
     pub x: i32,
@@ -234,6 +350,16 @@ pub struct SlotRecognitionResult {
     pub api_name: Option<String>,
     pub tier: String,
     pub rarity: AugmentRarity,
+    #[serde(default)]
+    pub item_category: Option<ItemCategory>,
+    #[serde(default)]
+    pub avg_place: Option<f32>,
+    #[serde(default)]
+    pub top4_rate: Option<f32>,
+    #[serde(default)]
+    pub win_rate: Option<f32>,
+    #[serde(default)]
+    pub frequency: Option<f32>,
     pub tags: Vec<String>,
     pub rounds: Vec<String>,
     pub description: String,
@@ -252,16 +378,21 @@ pub struct RecognitionRunResult {
     pub image_height: u32,
     pub slots: Vec<SlotRecognitionResult>,
     pub from_sample: bool,
+    #[serde(default)]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverlayPayload {
     pub visible: bool,
     pub run_id: u64,
+    pub task_id: String,
     pub show_annotation: bool,
     pub show_debug_boxes: bool,
     pub duration_secs: u64,
     pub slots: Vec<SlotRecognitionResult>,
+    #[serde(default)]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

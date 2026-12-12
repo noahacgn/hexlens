@@ -1,8 +1,14 @@
-use crate::models::{AugmentRarity, AugmentRecord};
+use crate::models::{AugmentRarity, AugmentRecord, ItemRecord};
 
 #[derive(Debug, Clone)]
 pub struct MatchCandidate<'a> {
     pub record: &'a AugmentRecord,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ItemMatchCandidate<'a> {
+    pub record: &'a ItemRecord,
     pub confidence: f32,
 }
 
@@ -315,6 +321,108 @@ pub fn match_augment<'a>(
     }
 
     best.filter(|m| m.confidence >= 0.48)
+}
+
+/// 标准化装备名称文本：去除空白、括号与标点，统一全角字母数字
+pub fn normalize_item_text(raw: &str) -> String {
+    let mut s = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let mapped = match ch {
+            'Ａ'..='Ｚ' => char::from_u32(ch as u32 - 0xFF21 + 'A' as u32).unwrap_or(ch),
+            'ａ'..='ｚ' => char::from_u32(ch as u32 - 0xFF41 + 'A' as u32).unwrap_or(ch),
+            '０'..='９' => char::from_u32(ch as u32 - 0xFF10 + '0' as u32).unwrap_or(ch),
+            _ => ch,
+        };
+        if mapped.is_ascii_alphanumeric() || is_cjk(mapped) {
+            s.push(mapped.to_ascii_uppercase());
+        }
+    }
+    s
+}
+
+fn split_radiant_prefix(norm: &str) -> (bool, &str) {
+    for prefix in ["光明版", "棱彩版"] {
+        if let Some(rest) = norm.strip_prefix(prefix) {
+            if rest.chars().count() >= 2 {
+                return (true, rest);
+            }
+        }
+    }
+    (false, norm)
+}
+
+fn score_item_candidate(query: &str, target: &str) -> f32 {
+    if query == target {
+        return 1.0;
+    }
+
+    let (q_rad, q_base) = split_radiant_prefix(query);
+    let (t_rad, t_base) = split_radiant_prefix(target);
+
+    // 防止普通装备与光明版装备互相误匹配（如“饮血剑”不应被“光明版饮血剑”或反之通过包含关系高分抢占）
+    let radiant_mismatch = q_rad != t_rad;
+
+    let mut s = normalized_similarity(query, target);
+    if !radiant_mismatch {
+        let base_sim = normalized_similarity(q_base, t_base);
+        s = s.max(base_sim * 0.96);
+
+        let q_len = query.chars().count();
+        let t_len = target.chars().count();
+        if t_len >= 2 && query.contains(target) {
+            let coverage = (t_len as f32 / q_len.max(1) as f32).clamp(0.0, 1.0);
+            s = s.max(0.76 + 0.16 * coverage);
+        } else if q_len >= 3 && target.contains(query) {
+            let coverage = (q_len as f32 / t_len.max(1) as f32).clamp(0.0, 1.0);
+            s = s.max(0.72 + 0.14 * coverage);
+        }
+    } else {
+        s = (s - 0.12).max(0.0);
+    }
+
+    s.min(0.96)
+}
+
+/// 装备中文名模糊匹配：精确命中返回 1.0，支持 OCR 轻微错字、前后噪点与光明版前缀消歧
+pub fn match_item<'a>(raw_ocr: &str, records: &'a [ItemRecord]) -> Option<ItemMatchCandidate<'a>> {
+    let query = normalize_item_text(raw_ocr);
+    if query.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<ItemMatchCandidate<'a>> = None;
+
+    for record in records {
+        let mut record_best = 0.0f32;
+        for candidate_name in std::iter::once(record.name.as_str())
+            .chain(record.aliases.iter().map(String::as_str))
+        {
+            let target = normalize_item_text(candidate_name);
+            if target.is_empty() {
+                continue;
+            }
+            let score = score_item_candidate(&query, &target);
+            if score > record_best {
+                record_best = score;
+            }
+        }
+
+        if let Some(ref current) = best {
+            if record_best > current.confidence {
+                best = Some(ItemMatchCandidate {
+                    record,
+                    confidence: record_best,
+                });
+            }
+        } else {
+            best = Some(ItemMatchCandidate {
+                record,
+                confidence: record_best,
+            });
+        }
+    }
+
+    best.filter(|m| m.confidence >= 0.50)
 }
 
 fn normalized_similarity(a: &str, b: &str) -> f32 {
@@ -736,5 +844,95 @@ mod tests {
         // 过短或无关噪声必须拒绝，避免非选符文界面误触发
         assert!(match_augment_by_description("请选择", AugmentRarity::Silver, &dataset.augments).is_none());
         assert!(match_augment_by_description("点击开始匹配游戏房间", AugmentRarity::Silver, &dataset.augments).is_none());
+    }
+
+    #[test]
+    fn matches_items_with_typos_short_names_and_radiant_disambiguation() {
+        use crate::models::ItemCategory;
+
+        let make_item = |api: &str, name: &str, cat: ItemCategory, tier: &str| ItemRecord {
+            api_name: api.into(),
+            name: name.into(),
+            aliases: vec![],
+            tier: tier.into(),
+            tier_score: 0.0,
+            category: cat,
+            avg_place: 4.2,
+            top4_rate: 0.55,
+            win_rate: 0.14,
+            frequency: 0.05,
+            sample_count: 1000,
+            description: String::new(),
+            icon_url: String::new(),
+        };
+
+        let items = vec![
+            make_item("DA_Artifact_LudensTempest", "卢登的激荡", ItemCategory::Artifact, "D"),
+            make_item("DA_Artifact_VoidGauntlet", "虚空护手", ItemCategory::Artifact, "D"),
+            make_item("DA_Artifact_AegisOfDusk", "黄昏圣盾", ItemCategory::Artifact, "D"),
+            make_item("DA_Artifact_SeekersArmguard", "探索者的护臂", ItemCategory::Artifact, "D"),
+            make_item("DA_Artifact_Manazane", "魔蕴", ItemCategory::Artifact, "B"),
+            make_item("DA_Bloodthirster", "饮血剑", ItemCategory::Craftable, "A"),
+            make_item("DA_BloodthirsterRadiant", "光明版饮血剑", ItemCategory::Radiant, "S"),
+            make_item("DA_Crownguard", "冕卫", ItemCategory::Craftable, "B"),
+            make_item("DA_CrownguardRadiant", "棱彩版冕卫", ItemCategory::Radiant, "D"),
+        ];
+
+        assert_eq!(
+            match_item("卢登的激汤", &items).unwrap().record.name,
+            "卢登的激荡"
+        );
+        assert_eq!(
+            match_item("探索者的护青", &items).unwrap().record.name,
+            "探索者的护臂"
+        );
+        assert_eq!(match_item("魔蕴", &items).unwrap().record.name, "魔蕴");
+
+        let bt = match_item("饮血剑", &items).unwrap();
+        assert_eq!(bt.record.api_name, "DA_Bloodthirster");
+        assert_eq!(bt.confidence, 1.0);
+
+        let rbt = match_item("光明版饮血剑", &items).unwrap();
+        assert_eq!(rbt.record.api_name, "DA_BloodthirsterRadiant");
+        assert_eq!(rbt.confidence, 1.0);
+
+        let rc = match_item("棱彩版冕卫", &items).unwrap();
+        assert_eq!(rc.record.api_name, "DA_CrownguardRadiant");
+
+        // 无关文本不能误匹配
+        assert!(match_item("选择一个", &items).is_none());
+        assert!(match_item("购买经验值", &items).is_none());
+    }
+
+    #[test]
+    fn seed_items_dataset_exact_names_match_themselves() {
+        use std::collections::HashSet;
+
+        let dataset = crate::data::seed::load_seed_items_dataset();
+        assert!(
+            dataset.items.len() >= 100,
+            "内置 S19 装备种子数据应包含完整装备列表"
+        );
+        let unique_apis: HashSet<&str> = dataset
+            .items
+            .iter()
+            .map(|r| r.api_name.as_str())
+            .collect();
+        assert_eq!(
+            unique_apis.len(),
+            dataset.items.len(),
+            "内置装备种子数据的 api_name 必须全局唯一"
+        );
+
+        for rec in &dataset.items {
+            let matched = match_item(&rec.name, &dataset.items)
+                .unwrap_or_else(|| panic!("装备未命中自身: {}", rec.name));
+            assert_eq!(
+                matched.record.api_name, rec.api_name,
+                "装备 '{}' ({}) 误匹配到了 '{}' ({})",
+                rec.name, rec.api_name, matched.record.name, matched.record.api_name
+            );
+            assert_eq!(matched.confidence, 1.0);
+        }
     }
 }

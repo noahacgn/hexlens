@@ -2,14 +2,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppConfig,
+  ArmoryRegion,
   AugmentRecord,
   AugmentSlotRegion,
   CalibrationSnapshot,
-  DatasetSummary,
+  DatasetsSummary,
+  ItemRecord,
   OverlayPayload,
   RecognitionRunResult,
+  SyncDatasetsResult,
   SystemStatus,
 } from "../types/hexlens";
+
+export interface RecognizeImageOptions {
+  mode?: "auto" | "augment" | "item";
+  regions?: AugmentSlotRegion[];
+  armoryRegion?: ArmoryRegion;
+  showOnOverlay?: boolean;
+}
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
@@ -17,11 +27,13 @@ export const api = {
   updateHotkey: (hotkey: string) => invoke<SystemStatus>("update_hotkey", { hotkey }),
   setHotkeyPaused: (paused: boolean) => invoke<SystemStatus>("set_hotkey_paused", { paused }),
   resetDefaultRegions: () => invoke<AugmentSlotRegion[]>("reset_default_regions"),
+  resetDefaultArmoryRegion: () => invoke<ArmoryRegion>("reset_default_armory_region"),
 
   getSystemStatus: () => invoke<SystemStatus>("get_system_status"),
-  getDatasetSummary: () => invoke<DatasetSummary>("get_dataset_summary"),
+  getDatasetsSummary: () => invoke<DatasetsSummary>("get_datasets_summary"),
   listAugments: () => invoke<AugmentRecord[]>("list_augments"),
-  syncDataset: () => invoke<DatasetSummary>("sync_dataset"),
+  listItems: () => invoke<ItemRecord[]>("list_items"),
+  syncDatasets: () => invoke<SyncDatasetsResult>("sync_datasets"),
 
   getLastRecognition: () => invoke<RecognitionRunResult | null>("get_last_recognition"),
   triggerRecognition: () => invoke<RecognitionRunResult>("trigger_recognition"),
@@ -31,15 +43,13 @@ export const api = {
 
   captureCalibrationSnapshot: () =>
     invoke<CalibrationSnapshot>("capture_calibration_snapshot"),
-  recognizeImageBase64: (
-    imageBase64: string,
-    regions?: AugmentSlotRegion[],
-    showOnOverlay?: boolean,
-  ) =>
+  recognizeImageBase64: (imageBase64: string, options: RecognizeImageOptions = {}) =>
     invoke<RecognitionRunResult>("recognize_image_base64", {
       imageBase64,
-      regions: regions ?? null,
-      showOnOverlay: showOnOverlay ?? false,
+      mode: options.mode ?? "auto",
+      regions: options.regions ?? null,
+      armoryRegion: options.armoryRegion ?? null,
+      showOnOverlay: options.showOnOverlay ?? false,
     }),
 
   restartAsAdmin: () => invoke<void>("restart_as_admin"),
@@ -49,8 +59,8 @@ export const api = {
   onRecognitionUpdated: (cb: (result: RecognitionRunResult) => void): Promise<UnlistenFn> =>
     listen<RecognitionRunResult>("hexlens://recognition-updated", (e) => cb(e.payload)),
 
-  onDatasetUpdated: (cb: (summary: DatasetSummary) => void): Promise<UnlistenFn> =>
-    listen<DatasetSummary>("hexlens://dataset-updated", (e) => cb(e.payload)),
+  onDatasetUpdated: (cb: (summary: DatasetsSummary) => void): Promise<UnlistenFn> =>
+    listen<DatasetsSummary>("hexlens://dataset-updated", (e) => cb(e.payload)),
 
   onOverlayUpdate: (cb: (payload: OverlayPayload) => void): Promise<UnlistenFn> =>
     listen<OverlayPayload>("hexlens://overlay-update", (e) => cb(e.payload)),

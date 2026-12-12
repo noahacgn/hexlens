@@ -129,7 +129,7 @@ export function SettingsPage({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              强化符文 OCR 全局快捷键
+              全局识别快捷键（自动区分强化符文 / 装备武器库）
             </label>
             <HotkeyRecorder
               value={config.hotkey}
@@ -172,7 +172,7 @@ export function SettingsPage({
         <div className="grid grid-cols-1 gap-3 border-t border-slate-800/80 pt-4 md:grid-cols-3">
           <ToggleRow
             label="显示极简附注"
-            desc="在徽章旁显示匹配符文名、类型和阶段"
+            desc="在徽章旁显示名称、符文类型/阶段或装备均名/前四率"
             checked={draft.show_annotation}
             onChange={(v) => patch("show_annotation", v)}
           />
@@ -238,7 +238,7 @@ export function SettingsPage({
         </div>
 
         <ToggleRow
-          label="启动时后台自动拉取最新 MetaTFT 评级"
+          label="启动时后台自动拉取最新 MetaTFT 符文与装备评级"
           desc="网络不可达时会自动沿用本地缓存或内置 S19 种子数据，不影响使用"
           checked={draft.auto_sync_on_startup}
           onChange={(v) => patch("auto_sync_on_startup", v)}

@@ -21,7 +21,7 @@ interface SidebarProps {
 const ITEMS: { id: NavTab; label: string; desc: string; icon: typeof LayoutDashboard }[] = [
   { id: "dashboard", label: "仪表盘", desc: "状态与识别记录", icon: LayoutDashboard },
   { id: "calibration", label: "识别校准", desc: "拖框定位与测试", icon: Crosshair },
-  { id: "explorer", label: "符文速查", desc: "全量评级图鉴", icon: Library },
+  { id: "explorer", label: "评级速查", desc: "符文与装备图鉴", icon: Library },
   { id: "settings", label: "系统设置", desc: "热键、悬浮与代理", icon: Settings },
 ];
 

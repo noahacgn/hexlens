@@ -9,8 +9,10 @@ use tracing::{info, warn};
 
 use crate::config::{write_atomic, StorageError, StoragePaths};
 use crate::data::metatft::MetaTftProvider;
-use crate::data::seed::load_seed_dataset;
-use crate::models::{AppConfig, AugmentDataset, DatasetSummary};
+use crate::data::seed::{load_seed_dataset, load_seed_items_dataset};
+use crate::models::{
+    AppConfig, AugmentDataset, DatasetBundle, DatasetsSummary, ItemDataset,
+};
 
 #[derive(Debug, Error)]
 pub enum DataError {
@@ -27,72 +29,142 @@ pub enum DataError {
 pub trait DataProvider: Send + Sync {
     fn name(&self) -> &'static str;
     fn fetch_augments(&self) -> impl Future<Output = Result<AugmentDataset, DataError>> + Send;
+    fn fetch_items(&self) -> impl Future<Output = Result<ItemDataset, DataError>> + Send;
 }
 
-pub struct AugmentRepository {
-    dataset: AugmentDataset,
-    is_seed_fallback: bool,
+pub struct DatasetRepository {
+    augments: AugmentDataset,
+    augments_is_seed: bool,
+    items: ItemDataset,
+    items_is_seed: bool,
 }
 
-impl AugmentRepository {
+impl DatasetRepository {
     pub fn load_initial(storage: &StoragePaths) -> Self {
-        let cache_path = storage.cache_path();
-        if cache_path.exists() {
-            match fs::read_to_string(&cache_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<AugmentDataset>(&raw).ok())
-            {
-                Some(dataset) if !dataset.augments.is_empty() => {
-                    info!(
-                        "从本地缓存加载强化符文数据: {} ({} 条)",
-                        dataset.tft_set,
-                        dataset.augments.len()
-                    );
-                    return Self {
-                        dataset,
-                        is_seed_fallback: false,
-                    };
-                }
-                _ => {
-                    warn!("本地缓存文件无效，将回退至内置 S19 离线种子数据");
-                }
-            }
-        }
-
-        let seed = load_seed_dataset();
-        info!(
-            "使用内置离线种子数据: {} ({} 条)",
-            seed.tft_set,
-            seed.augments.len()
-        );
+        let (augments, augments_is_seed) = load_cached_augments(storage);
+        let (items, items_is_seed) = load_cached_items(storage);
         Self {
-            dataset: seed,
-            is_seed_fallback: true,
+            augments,
+            augments_is_seed,
+            items,
+            items_is_seed,
         }
     }
 
-    pub fn dataset(&self) -> &AugmentDataset {
-        &self.dataset
+    pub fn augments(&self) -> &AugmentDataset {
+        &self.augments
     }
 
-    pub fn summary(&self) -> DatasetSummary {
-        self.dataset.summary(self.is_seed_fallback)
+    pub fn items(&self) -> &ItemDataset {
+        &self.items
     }
 
-    pub fn replace_and_persist(
+    pub fn snapshot_bundle(&self) -> DatasetBundle {
+        DatasetBundle {
+            augments: self.augments.clone(),
+            items: self.items.clone(),
+        }
+    }
+
+    pub fn summary(&self) -> DatasetsSummary {
+        DatasetsSummary {
+            augments: self.augments.summary(self.augments_is_seed),
+            items: self.items.summary(self.items_is_seed),
+        }
+    }
+
+    pub fn replace_augments_and_persist(
         &mut self,
         storage: &StoragePaths,
         dataset: AugmentDataset,
-    ) -> Result<DatasetSummary, DataError> {
+    ) -> Result<(), DataError> {
         let json = serde_json::to_vec(&dataset).map_err(StorageError::Serde)?;
-        write_atomic(&storage.cache_path(), &json)?;
-        self.dataset = dataset;
-        self.is_seed_fallback = false;
-        Ok(self.summary())
+        write_atomic(&storage.augments_cache_path(), &json)?;
+        self.augments = dataset;
+        self.augments_is_seed = false;
+        Ok(())
+    }
+
+    pub fn replace_items_and_persist(
+        &mut self,
+        storage: &StoragePaths,
+        dataset: ItemDataset,
+    ) -> Result<(), DataError> {
+        let json = serde_json::to_vec(&dataset).map_err(StorageError::Serde)?;
+        write_atomic(&storage.items_cache_path(), &json)?;
+        self.items = dataset;
+        self.items_is_seed = false;
+        Ok(())
     }
 }
 
-pub async fn fetch_latest_dataset(config: &AppConfig) -> Result<AugmentDataset, DataError> {
+fn load_cached_augments(storage: &StoragePaths) -> (AugmentDataset, bool) {
+    let cache_path = storage.augments_cache_path();
+    if cache_path.exists() {
+        match fs::read_to_string(&cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<AugmentDataset>(&raw).ok())
+        {
+            Some(dataset) if !dataset.augments.is_empty() => {
+                info!(
+                    "从本地缓存加载强化符文数据: {} ({} 条)",
+                    dataset.tft_set,
+                    dataset.augments.len()
+                );
+                return (dataset, false);
+            }
+            _ => {
+                warn!("本地符文缓存文件无效，将回退至内置 S19 离线种子数据");
+            }
+        }
+    }
+
+    let seed = load_seed_dataset();
+    info!(
+        "使用内置离线符文种子数据: {} ({} 条)",
+        seed.tft_set,
+        seed.augments.len()
+    );
+    (seed, true)
+}
+
+fn load_cached_items(storage: &StoragePaths) -> (ItemDataset, bool) {
+    let cache_path = storage.items_cache_path();
+    if cache_path.exists() {
+        match fs::read_to_string(&cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ItemDataset>(&raw).ok())
+        {
+            Some(dataset) if !dataset.items.is_empty() => {
+                info!(
+                    "从本地缓存加载装备数据: {} ({} 件)",
+                    dataset.tft_set,
+                    dataset.items.len()
+                );
+                return (dataset, false);
+            }
+            _ => {
+                warn!("本地装备缓存文件无效，将回退至内置 S19 离线种子数据");
+            }
+        }
+    }
+
+    let seed = load_seed_items_dataset();
+    info!(
+        "使用内置离线装备种子数据: {} ({} 件)",
+        seed.tft_set,
+        seed.items.len()
+    );
+    (seed, true)
+}
+
+pub struct SyncOutcome {
+    pub augments: Result<AugmentDataset, DataError>,
+    pub items: Result<ItemDataset, DataError>,
+}
+
+pub async fn fetch_latest_datasets(config: &AppConfig) -> SyncOutcome {
     let provider = MetaTftProvider::new(config.proxy_url.clone(), config.mirror_base_url.clone());
-    provider.fetch_augments().await
+    let (augments, items) = provider.fetch_all().await;
+    SyncOutcome { augments, items }
 }

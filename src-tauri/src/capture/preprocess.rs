@@ -64,6 +64,40 @@ pub fn prepare_ocr_tiled_line(crop: &RgbaImage, copies: u32) -> RgbaImage {
     prepare_ocr_tiled_line_ex(crop, copies, 22, 2)
 }
 
+/// 装备名称专用清晰白底黑字预处理：
+/// 紧裁真实墨迹包围盒（兼容 1 行短名与 2 行超长光明装备名），按实际行高归一化至 Windows OCR 黄金字号。
+pub fn prepare_ocr_focused_text(crop: &RgbaImage, single_line_target_h: u32) -> RgbaImage {
+    let Some((focused, glyph_h)) = extract_focused_ink(crop) else {
+        return RgbaImage::from_pixel(64, 64, Rgba([255, 255, 255, 255]));
+    };
+
+    let (fw, fh) = focused.dimensions();
+    // 若实际文字高宽比较高且相对裁剪框偏高，说明是双行折行装备名（如“光明版斯特拉克的挑战护手”），放大目标高度保留双行清晰度
+    let is_multiline = crop.height() > 0
+        && (glyph_h as f32 / crop.height() as f32) > 0.56
+        && (fw as f32 / fh.max(1) as f32) < 4.8;
+    let target_h = if is_multiline {
+        single_line_target_h.saturating_mul(2).max(48)
+    } else {
+        single_line_target_h.max(20)
+    };
+
+    let scale = (target_h as f32 / fh.max(1) as f32).clamp(0.4, 3.0);
+    let nw = ((fw as f32 * scale).round() as u32).max(1);
+    let nh = ((fh as f32 * scale).round() as u32).max(1);
+    let scaled = image::imageops::resize(&focused, nw, nh, FilterType::CatmullRom);
+
+    let pad_x = 40u32;
+    let pad_y = 28u32;
+    let mut out = RgbaImage::from_pixel(
+        scaled.width() + pad_x * 2,
+        scaled.height() + pad_y * 2,
+        Rgba([255, 255, 255, 255]),
+    );
+    image::imageops::overlay(&mut out, &scaled, pad_x as i64, pad_y as i64);
+    out
+}
+
 /// 提取干净白底黑字的紧裁文字条与真实墨迹高度，滤除 S19 暗紫点阵噪点。
 fn extract_focused_ink(crop: &RgbaImage) -> Option<(RgbaImage, u32)> {
     let (w, h) = crop.dimensions();

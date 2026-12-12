@@ -9,23 +9,24 @@ import {
   Play,
   RefreshCw,
   ScanSearch,
+  Shield,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
-import { RarityChip, TierBadge } from "../components/TierBadge";
+import { ItemCategoryChip, RarityChip, TierBadge } from "../components/TierBadge";
 import { formatHotkeyLabel } from "../lib/hotkey";
 import type {
   AppConfig,
-  DatasetSummary,
+  DatasetsSummary,
   RecognitionRunResult,
   SystemStatus,
 } from "../types/hexlens";
-import { formatTagLabel } from "../types/hexlens";
+import { formatAvgPlace, formatPercent, formatTagLabel } from "../types/hexlens";
 
 interface DashboardPageProps {
   config: AppConfig;
   status: SystemStatus;
-  summary: DatasetSummary;
+  summary: DatasetsSummary;
   lastResult: RecognitionRunResult | null;
   syncing: boolean;
   recognizing: boolean;
@@ -56,6 +57,10 @@ function formatUpdatedTime(ms: number, syncedAt: string): string {
   return syncedAt.slice(0, 16).replace("T", " ");
 }
 
+function cleanHtmlText(raw: string): string {
+  return raw.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "").trim();
+}
+
 export function DashboardPage({
   config,
   status,
@@ -74,6 +79,23 @@ export function DashboardPage({
   onGoSettings,
 }: DashboardPageProps) {
   const hotkeyLabel = formatHotkeyLabel(config.hotkey);
+  const allSeedFallback = summary.augments.is_seed_fallback && summary.items.is_seed_fallback;
+  const anySeedFallback = summary.augments.is_seed_fallback || summary.items.is_seed_fallback;
+  const latestUpdatedMs = Math.max(summary.augments.updated_ms, summary.items.updated_ms);
+  const latestSyncedAt =
+    summary.items.updated_ms >= summary.augments.updated_ms
+      ? summary.items.synced_at
+      : summary.augments.synced_at;
+
+  const isItemResult = lastResult?.task_id === "item";
+  const slotCount = lastResult?.slots.length ?? 3;
+  const resultGridClass =
+    slotCount >= 5
+      ? "grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5"
+      : slotCount === 4
+        ? "grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4"
+        : "grid grid-cols-1 gap-3 md:grid-cols-3";
+
   return (
     <div className="space-y-5">
       {/* Header Banner */}
@@ -81,18 +103,22 @@ export function DashboardPage({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-bold text-white">准备就绪</h1>
-            {summary.is_seed_fallback ? (
+            {allSeedFallback ? (
               <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300 ring-1 ring-amber-400/30">
                 内置 S19 离线数据
               </span>
+            ) : anySeedFallback ? (
+              <span className="rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-xs font-medium text-cyan-200 ring-1 ring-cyan-400/30">
+                部分已同步最新榜单
+              </span>
             ) : (
               <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-400/30">
-                已同步最新榜单
+                符文与装备已同步最新榜单
               </span>
             )}
           </div>
           <p className="mt-1.5 text-sm text-slate-400">
-            进入强化符文选择界面后，按下{" "}
+            进入强化符文选择或装备武器库界面后，按下{" "}
             <button
               type="button"
               title="点击前往系统设置自定义快捷键"
@@ -101,7 +127,7 @@ export function DashboardPage({
             >
               {hotkeyLabel}
             </button>{" "}
-            即可自动 OCR 并在卡片上方弹出透明评级徽章；刷新符文后再按一次即可更新。
+            即可自动识别当前界面并在卡片上方弹出透明评级徽章；刷新后再按一次即可即时更新。
           </p>
         </div>
 
@@ -245,12 +271,12 @@ export function DashboardPage({
           </div>
         </div>
 
-        {/* Dataset Card */}
+        {/* Dual Dataset Card */}
         <div className="rounded-2xl border border-slate-800/80 bg-[#0d131f] p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span className="flex items-center gap-1.5 font-medium">
               <Sparkles className="h-4 w-4 text-amber-400" />
-              {summary.source} · {summary.tft_set}
+              {summary.augments.source} · {summary.augments.tft_set}
             </span>
             <button
               type="button"
@@ -262,16 +288,29 @@ export function DashboardPage({
               {syncing ? "同步中" : "刷新数据"}
             </button>
           </div>
-          <div className="mt-2.5 flex items-baseline gap-2">
-            <span className="text-lg font-bold text-white">{summary.total_count}</span>
-            <span className="text-xs text-slate-400">
-              个强化符文（S:{summary.tier_counts.s} · A:{summary.tier_counts.a} · B:
-              {summary.tier_counts.b}）
-            </span>
+          <div className="mt-2 space-y-1 text-xs">
+            <div className="flex items-baseline justify-between">
+              <span className="text-slate-300">
+                符文 <span className="font-bold text-white">{summary.augments.total_count}</span> 条
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                S:{summary.augments.tier_counts.s} · A:{summary.augments.tier_counts.a} · B:
+                {summary.augments.tier_counts.b}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between">
+              <span className="text-slate-300">
+                装备 <span className="font-bold text-white">{summary.items.total_count}</span> 件
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                S:{summary.items.tier_counts.s} · A:{summary.items.tier_counts.a} · B:
+                {summary.items.tier_counts.b}
+              </span>
+            </div>
           </div>
-          <div className="mt-1 flex items-center gap-1 text-xs text-slate-400">
+          <div className="mt-1.5 flex items-center gap-1 text-[11px] text-slate-500">
             <Clock className="h-3 w-3" />
-            <span>更新：{formatUpdatedTime(summary.updated_ms, summary.synced_at)}</span>
+            <span>更新：{formatUpdatedTime(latestUpdatedMs, latestSyncedAt)}</span>
           </div>
         </div>
       </div>
@@ -280,11 +319,29 @@ export function DashboardPage({
       <div className="rounded-2xl border border-slate-800/80 bg-[#0d131f] p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-white">最近一次识别结果</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold text-white">最近一次识别结果</h2>
+              {lastResult && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    isItemResult
+                      ? "bg-amber-400/15 text-amber-200 ring-1 ring-amber-400/30"
+                      : "bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-400/30"
+                  }`}
+                >
+                  {isItemResult ? (
+                    <Shield className="h-3 w-3" />
+                  ) : (
+                    <Sparkles className="h-3 w-3" />
+                  )}
+                  {isItemResult ? `装备武器库 (${lastResult.slots.length} 槽)` : "强化符文"}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-400">
               {lastResult
                 ? `${lastResult.window_title} · ${lastResult.image_width}×${lastResult.image_height} · 耗时 ${lastResult.elapsed_ms} ms`
-                : "尚无识别记录。你可以在对局中按快捷键，或前往“识别校准”导入截图模拟测试。"}
+                : "尚无识别记录。你可以在对局中按快捷键，或前往“识别校准”导入符文/装备截图模拟测试。"}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -308,8 +365,8 @@ export function DashboardPage({
           </div>
         </div>
 
-        {lastResult ? (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        {lastResult && lastResult.slots.length > 0 ? (
+          <div className={resultGridClass}>
             {lastResult.slots.map((slot) => (
               <div
                 key={slot.slot_index}
@@ -317,14 +374,20 @@ export function DashboardPage({
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <TierBadge tier={slot.tier} size="lg" />
                       <div className="min-w-0">
                         <div className="truncate text-sm font-bold text-white">
-                          {slot.matched_name ?? "未匹配到符文"}
+                          {slot.matched_name ?? (isItemResult ? "未匹配到装备" : "未匹配到符文")}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5">
-                          <RarityChip rarity={slot.rarity} />
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          {isItemResult ? (
+                            slot.item_category && (
+                              <ItemCategoryChip category={slot.item_category} />
+                            )
+                          ) : (
+                            <RarityChip rarity={slot.rarity} />
+                          )}
                           {slot.matched_name && (
                             <span className="text-[11px] text-slate-400">
                               匹配度 {Math.round(slot.confidence * 100)}%
@@ -333,37 +396,62 @@ export function DashboardPage({
                         </div>
                       </div>
                     </div>
-                    <span className="text-[11px] font-mono text-slate-500">
+                    <span className="shrink-0 text-[11px] font-mono text-slate-500">
                       #{slot.slot_index + 1}
                     </span>
                   </div>
 
+                  {isItemResult && slot.matched_name && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px]">
+                      <span className="rounded bg-slate-900/90 px-1.5 py-0.5 text-slate-400">
+                        均名{" "}
+                        <span className="font-mono font-semibold text-amber-200">
+                          {formatAvgPlace(slot.avg_place)}
+                        </span>
+                      </span>
+                      <span className="rounded bg-slate-900/90 px-1.5 py-0.5 text-slate-400">
+                        前四{" "}
+                        <span className="font-mono font-semibold text-cyan-200">
+                          {formatPercent(slot.top4_rate, 1)}
+                        </span>
+                      </span>
+                      <span className="rounded bg-slate-900/90 px-1.5 py-0.5 text-slate-400">
+                        吃鸡{" "}
+                        <span className="font-mono text-emerald-200">
+                          {formatPercent(slot.win_rate, 1)}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
                   {slot.description && (
-                    <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-slate-300">
-                      {slot.description}
+                    <p className="mt-2.5 line-clamp-3 text-xs leading-relaxed text-slate-300">
+                      {cleanHtmlText(slot.description)}
                     </p>
                   )}
                 </div>
 
                 <div className="mt-3 space-y-2 border-t border-slate-800/80 pt-2.5 text-[11px]">
-                  <div className="flex flex-wrap gap-1">
-                    {slot.tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="rounded bg-cyan-500/12 px-1.5 py-0.5 text-cyan-300"
-                      >
-                        {formatTagLabel(tag)}
-                      </span>
-                    ))}
-                    {slot.rounds.map((r) => (
-                      <span
-                        key={r}
-                        className="rounded bg-amber-400/12 px-1.5 py-0.5 text-amber-200"
-                      >
-                        {r}
-                      </span>
-                    ))}
-                  </div>
+                  {!isItemResult && (slot.tags.length > 0 || slot.rounds.length > 0) && (
+                    <div className="flex flex-wrap gap-1">
+                      {slot.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded bg-cyan-500/12 px-1.5 py-0.5 text-cyan-300"
+                        >
+                          {formatTagLabel(tag)}
+                        </span>
+                      ))}
+                      {slot.rounds.map((r) => (
+                        <span
+                          key={r}
+                          className="rounded bg-amber-400/12 px-1.5 py-0.5 text-amber-200"
+                        >
+                          {r}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="truncate font-mono text-slate-500">
                     OCR 原始文本：{slot.raw_ocr || "<空>"}
                   </div>
@@ -375,7 +463,7 @@ export function DashboardPage({
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 py-10 text-center">
             <ScanSearch className="h-8 w-8 text-slate-600" />
             <p className="mt-2 text-sm text-slate-400">
-              按下 <span className="font-mono text-cyan-300">{hotkeyLabel}</span> 后，此处会展示本次识别到的 3 个强化符文详情
+              按下 <span className="font-mono text-cyan-300">{hotkeyLabel}</span> 后，此处会展示本次自动识别到的强化符文或装备武器库详情
             </p>
           </div>
         )}

@@ -1,5 +1,5 @@
-import type { AugmentRarity } from "../types/hexlens";
-import { RARITY_LABELS } from "../types/hexlens";
+import type { AugmentRarity, ItemCategory } from "../types/hexlens";
+import { ITEM_CATEGORY_LABELS, RARITY_LABELS } from "../types/hexlens";
 
 const TIER_STYLES: Record<string, string> = {
   S: "bg-gradient-to-br from-rose-500 to-red-600 text-white ring-1 ring-amber-300/70 shadow-rose-500/35",
@@ -15,6 +15,16 @@ const RARITY_STYLES: Record<AugmentRarity, string> = {
   Gold: "bg-amber-400/15 text-amber-300 border-amber-400/35",
   Prismatic: "bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-400/40",
   Unknown: "bg-slate-700/30 text-slate-400 border-slate-600/30",
+};
+
+const ITEM_CATEGORY_STYLES: Record<ItemCategory, string> = {
+  Artifact: "bg-orange-500/15 text-orange-300 border-orange-400/35",
+  Radiant: "bg-amber-300/15 text-amber-200 border-amber-300/40",
+  Craftable: "bg-sky-500/15 text-sky-200 border-sky-400/35",
+  Emblem: "bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-400/35",
+  Support: "bg-emerald-500/15 text-emerald-200 border-emerald-400/35",
+  Component: "bg-slate-400/15 text-slate-300 border-slate-400/30",
+  Other: "bg-stone-500/15 text-stone-300 border-stone-400/30",
 };
 
 export function TierBadge({
@@ -48,6 +58,16 @@ export function RarityChip({ rarity }: { rarity: AugmentRarity }) {
       className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${RARITY_STYLES[rarity] ?? RARITY_STYLES.Unknown}`}
     >
       {RARITY_LABELS[rarity] ?? "未知"}
+    </span>
+  );
+}
+
+export function ItemCategoryChip({ category }: { category: ItemCategory }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${ITEM_CATEGORY_STYLES[category] ?? ITEM_CATEGORY_STYLES.Other}`}
+    >
+      {ITEM_CATEGORY_LABELS[category] ?? "装备"}
     </span>
   );
 }

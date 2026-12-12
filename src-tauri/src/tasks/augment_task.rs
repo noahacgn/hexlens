@@ -10,8 +10,8 @@ use crate::capture::preprocess::{
     prepare_ocr_tiled_line, strip_anchored_ocr_text, ANCHOR_CHAR,
 };
 use crate::models::{
-    AppConfig, AugmentDataset, AugmentRarity, AugmentSlotRegion, RecognitionRunResult,
-    SlotRecognitionResult,
+    AppConfig, AugmentDataset, AugmentRarity, AugmentSlotRegion, DatasetBundle,
+    RecognitionRunResult, SlotRecognitionResult,
 };
 use crate::ocr::matcher::{match_augment, match_augment_by_description};
 use crate::ocr::{OcrError, OcrSession};
@@ -32,14 +32,14 @@ impl RecognitionTask for AugmentRecognitionTask {
         &self,
         image: &RgbaImage,
         config: &AppConfig,
-        dataset: &AugmentDataset,
+        datasets: &DatasetBundle,
         window_title: String,
         from_sample: bool,
     ) -> Result<RecognitionRunResult, OcrError> {
         run_with_regions(
             image,
             &config.augment_regions,
-            dataset,
+            &datasets.augments,
             window_title,
             from_sample,
         )
@@ -159,6 +159,11 @@ pub fn run_with_regions(
                 } else {
                     detected_rarity
                 },
+                item_category: None,
+                avg_place: None,
+                top4_rate: None,
+                win_rate: None,
+                frequency: None,
                 tags: matched.record.tags.clone(),
                 rounds: matched.record.rounds.clone(),
                 description: matched.record.description.clone(),
@@ -175,6 +180,11 @@ pub fn run_with_regions(
                 api_name: None,
                 tier: "?".to_string(),
                 rarity: detected_rarity,
+                item_category: None,
+                avg_place: None,
+                top4_rate: None,
+                win_rate: None,
+                frequency: None,
                 tags: Vec::new(),
                 rounds: Vec::new(),
                 description: String::new(),
@@ -210,6 +220,7 @@ pub fn run_with_regions(
         image_height: img_h,
         slots,
         from_sample,
+        notice: None,
     })
 }
 
