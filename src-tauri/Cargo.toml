@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "HexLens（海克斯视界）— 云顶之弈 S19 轻量级强化符文与装备武器库 OCR 评级工具"
 authors = ["HexLens Contributors"]
 license = "MIT"
+repository = "https://github.com/noahacgn/hexlens"
 edition = "2021"
 
 [lib]

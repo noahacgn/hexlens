@@ -7,9 +7,16 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 
-# Local data & logs
+# Local data, captures & logs
 hexlens-data/
+img/
 *.log
+*.tmp
+.env
+.env.*
+
+# Release staging
+release-artifacts/
 
 # IDE & OS
 .vscode/
