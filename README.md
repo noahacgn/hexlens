@@ -14,6 +14,13 @@
 
 基于 **Rust + Tauri v2 + React + Windows 原生 OCR（`Windows.Media.Ocr`）** 构建，单文件仅约 **6.5 MB**，无需安装 Python 或下载百兆级 OCR 模型。平时零后台抓帧占用，按一下快捷键即可在游戏卡片上方直接浮现 `S / A / B / C / D` 评级。
 
+<p align="center">
+  <img src="docs/images/augment-overlay-preview.webp" alt="HexLens 游戏内强化符文悬浮评级效果预览" width="100%" />
+</p>
+<p align="center">
+  <sub>实机效果：在强化符文选择界面按下 <code>`</code> 键，卡片上方即时弹出评级、名称与标签（默认 3 秒自动隐藏，点击穿透游戏）</sub>
+</p>
+
 ---
 
 ## 新手 3 步快速开始
