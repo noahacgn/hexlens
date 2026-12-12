@@ -91,42 +91,16 @@ pub struct AppConfig {
     pub hotkey: String,
     pub overlay_duration_secs: u64,
     pub show_annotation: bool,
-    pub show_debug_boxes: bool,
-    pub auto_sync_on_startup: bool,
-    pub minimize_to_tray: bool,
     pub proxy_url: String,
-    pub mirror_base_url: String,
-    pub process_names: Vec<String>,
-    pub window_titles: Vec<String>,
-    pub augment_regions: Vec<AugmentSlotRegion>,
-    pub armory_region: ArmoryRegion,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             hotkey: crate::hotkey::DEFAULT_HOTKEY.to_string(),
-            overlay_duration_secs: 12,
+            overlay_duration_secs: 3,
             show_annotation: true,
-            show_debug_boxes: false,
-            auto_sync_on_startup: true,
-            minimize_to_tray: true,
             proxy_url: String::new(),
-            mirror_base_url: String::new(),
-            process_names: vec![
-                "TFTTencentClient-Win64-Shipping.exe".to_string(),
-                "TFTTencentClient.exe".to_string(),
-                "TFTClient-Win64-Shipping.exe".to_string(),
-                "League of Legends.exe".to_string(),
-            ],
-            window_titles: vec![
-                "云顶之弈".to_string(),
-                "TFTTencentClient".to_string(),
-                "Teamfight Tactics".to_string(),
-                "League of Legends (TM) Client".to_string(),
-            ],
-            augment_regions: default_augment_regions(),
-            armory_region: default_armory_region(),
         }
     }
 }
@@ -253,7 +227,6 @@ pub struct DatasetSummary {
     pub updated_ms: i64,
     pub synced_at: String,
     pub total_count: usize,
-    pub tier_counts: TierCounts,
     pub is_seed_fallback: bool,
 }
 
@@ -263,28 +236,8 @@ pub struct DatasetsSummary {
     pub items: DatasetSummary,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TierCounts {
-    pub s: usize,
-    pub a: usize,
-    pub b: usize,
-    pub c: usize,
-    pub d: usize,
-}
-
 impl AugmentDataset {
     pub fn summary(&self, is_seed_fallback: bool) -> DatasetSummary {
-        let mut counts = TierCounts::default();
-        for aug in &self.augments {
-            match aug.tier.as_str() {
-                "S" => counts.s += 1,
-                "A" => counts.a += 1,
-                "B" => counts.b += 1,
-                "C" => counts.c += 1,
-                "D" => counts.d += 1,
-                _ => {}
-            }
-        }
         DatasetSummary {
             source: self.source.clone(),
             tft_set: self.tft_set.clone(),
@@ -293,7 +246,6 @@ impl AugmentDataset {
             updated_ms: self.updated_ms,
             synced_at: self.synced_at.clone(),
             total_count: self.augments.len(),
-            tier_counts: counts,
             is_seed_fallback,
         }
     }
@@ -301,17 +253,6 @@ impl AugmentDataset {
 
 impl ItemDataset {
     pub fn summary(&self, is_seed_fallback: bool) -> DatasetSummary {
-        let mut counts = TierCounts::default();
-        for item in &self.items {
-            match item.tier.as_str() {
-                "S" => counts.s += 1,
-                "A" => counts.a += 1,
-                "B" => counts.b += 1,
-                "C" => counts.c += 1,
-                "D" => counts.d += 1,
-                _ => {}
-            }
-        }
         DatasetSummary {
             source: self.source.clone(),
             tft_set: self.tft_set.clone(),
@@ -320,7 +261,6 @@ impl ItemDataset {
             updated_ms: self.updated_ms,
             synced_at: self.synced_at.clone(),
             total_count: self.items.len(),
-            tier_counts: counts,
             is_seed_fallback,
         }
     }
@@ -388,7 +328,6 @@ pub struct OverlayPayload {
     pub run_id: u64,
     pub task_id: String,
     pub show_annotation: bool,
-    pub show_debug_boxes: bool,
     pub duration_secs: u64,
     pub slots: Vec<SlotRecognitionResult>,
     #[serde(default)]
@@ -396,23 +335,12 @@ pub struct OverlayPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CalibrationSnapshot {
-    pub data_url: String,
-    pub width: u32,
-    pub height: u32,
-    pub source_label: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemStatus {
     pub ocr_available: bool,
     pub ocr_language: String,
-    pub available_ocr_languages: Vec<String>,
     pub game_window_found: bool,
     pub game_window_title: Option<String>,
     pub game_window_rect: Option<WindowRect>,
-    pub storage_mode: String,
-    pub storage_dir: String,
     pub hotkey: String,
     pub hotkey_active: bool,
     pub hotkey_error: Option<String>,

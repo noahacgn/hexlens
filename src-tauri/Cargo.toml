@@ -1,7 +1,7 @@
 [package]
 name = "hexlens"
 version = "0.1.0"
-description = "HexLens（海克斯视界）— 云顶之弈 S19 轻量级强化符文快捷键 OCR 评级工具"
+description = "HexLens（海克斯视界）— 云顶之弈 S19 轻量级强化符文与装备武器库 OCR 评级工具"
 authors = ["HexLens Contributors"]
 license = "MIT"
 edition = "2021"
@@ -20,8 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks", "gzip"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
-base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 tracing = "0.1"

@@ -3,8 +3,6 @@ pub mod preprocess;
 use image::RgbaImage;
 use thiserror::Error;
 
-#[cfg(not(windows))]
-use crate::models::AppConfig;
 use crate::models::WindowRect;
 
 #[derive(Debug, Error)]
@@ -56,7 +54,21 @@ mod win {
     };
 
     use super::{CaptureError, CapturedFrame, GameWindowInfo};
-    use crate::models::{AppConfig, WindowRect};
+    use crate::models::WindowRect;
+
+    const GAME_PROCESS_NAMES: &[&str] = &[
+        "tfttencentclient-win64-shipping.exe",
+        "tfttencentclient.exe",
+        "tftclient-win64-shipping.exe",
+        "league of legends.exe",
+    ];
+
+    const GAME_WINDOW_TITLES: &[&str] = &[
+        "云顶之弈",
+        "tfttencentclient",
+        "teamfight tactics",
+        "league of legends (tm) client",
+    ];
 
     const IGNORED_PROCESSES: &[&str] = &[
         "chrome.exe",
@@ -71,29 +83,15 @@ mod win {
     struct EnumContext {
         own_pid: u32,
         pid_to_exe: HashMap<u32, String>,
-        process_names: Vec<String>,
-        window_titles: Vec<String>,
         best_priority: u8,
         best_area: u64,
         found: Option<GameWindowInfo>,
     }
 
-    pub fn find_game_window(config: &AppConfig) -> Option<GameWindowInfo> {
+    pub fn find_game_window() -> Option<GameWindowInfo> {
         let mut ctx = EnumContext {
             own_pid: std::process::id(),
             pid_to_exe: snapshot_process_names(),
-            process_names: config
-                .process_names
-                .iter()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            window_titles: config
-                .window_titles
-                .iter()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect(),
             best_priority: 0,
             best_area: 0,
             found: None,
@@ -164,12 +162,12 @@ mod win {
         let title_lower = title.to_ascii_lowercase();
 
         let priority = if !proc_lower.is_empty()
-            && ctx.process_names.iter().any(|p| p == &proc_lower)
+            && GAME_PROCESS_NAMES.iter().any(|&p| p == proc_lower)
         {
             2
         } else if !title_lower.is_empty()
-            && !IGNORED_PROCESSES.iter().any(|p| p == &proc_lower)
-            && ctx.window_titles.iter().any(|t| title_lower.contains(t))
+            && !IGNORED_PROCESSES.iter().any(|&p| p == proc_lower)
+            && GAME_WINDOW_TITLES.iter().any(|&t| title_lower.contains(t))
         {
             1
         } else {
@@ -236,8 +234,8 @@ mod win {
         }
     }
 
-    pub fn capture_game_frame(config: &AppConfig) -> Result<CapturedFrame, CaptureError> {
-        let info = find_game_window(config).ok_or(CaptureError::WindowNotFound)?;
+    pub fn capture_game_frame() -> Result<CapturedFrame, CaptureError> {
+        let info = find_game_window().ok_or(CaptureError::WindowNotFound)?;
         let image = capture_screen_rect(info.rect)?;
         Ok(CapturedFrame {
             image,
@@ -334,12 +332,12 @@ mod win {
 pub use win::{capture_game_frame, capture_screen_rect, find_game_window};
 
 #[cfg(not(windows))]
-pub fn find_game_window(_config: &AppConfig) -> Option<GameWindowInfo> {
+pub fn find_game_window() -> Option<GameWindowInfo> {
     None
 }
 
 #[cfg(not(windows))]
-pub fn capture_game_frame(_config: &AppConfig) -> Result<CapturedFrame, CaptureError> {
+pub fn capture_game_frame() -> Result<CapturedFrame, CaptureError> {
     Err(CaptureError::Platform("仅支持 Windows 平台".into()))
 }
 

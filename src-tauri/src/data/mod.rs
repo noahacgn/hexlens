@@ -164,7 +164,7 @@ pub struct SyncOutcome {
 }
 
 pub async fn fetch_latest_datasets(config: &AppConfig) -> SyncOutcome {
-    let provider = MetaTftProvider::new(config.proxy_url.clone(), config.mirror_base_url.clone());
+    let provider = MetaTftProvider::new(config.proxy_url.clone());
     let (augments, items) = provider.fetch_all().await;
     SyncOutcome { augments, items }
 }

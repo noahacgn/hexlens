@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
-pub const DEFAULT_HOTKEY: &str = "Alt+Q";
+pub const DEFAULT_HOTKEY: &str = "Backquote";
 
 /// 解析并规范化快捷键字符串（兼容单键如 `` ` `` / `Backquote` / `F3` 及组合键如 `Alt+Q`）。
 pub fn normalize_hotkey(raw: &str) -> Result<String, String> {

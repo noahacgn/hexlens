@@ -7,14 +7,10 @@ pub mod ocr;
 pub mod overlay;
 pub mod tasks;
 
-use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
-use image::ImageFormat;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -27,14 +23,10 @@ use crate::config::StoragePaths;
 use crate::data::{fetch_latest_datasets, DatasetRepository};
 use crate::hotkey::{format_register_error, normalize_hotkey};
 use crate::models::{
-    default_armory_region, default_augment_regions, AppConfig, ArmoryRegion, AugmentRecord,
-    AugmentSlotRegion, CalibrationSnapshot, DatasetsSummary, ItemRecord, RecognitionRunResult,
-    SystemStatus,
+    AppConfig, AugmentRecord, DatasetsSummary, ItemRecord, RecognitionRunResult, SystemStatus,
 };
 use crate::ocr::check_ocr_status;
 use crate::overlay::OverlayController;
-use crate::tasks::augment_task::run_with_regions;
-use crate::tasks::item_task::run_with_armory_region;
 use crate::tasks::recognize_auto;
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,13 +59,12 @@ impl AppState {
     fn build_system_status(&self) -> SystemStatus {
         let cfg = self.snapshot_config();
         let ocr = check_ocr_status();
-        let game_win = find_game_window(&cfg);
+        let game_win = find_game_window();
         let hk = self.hotkey_status.lock().unwrap();
 
         SystemStatus {
             ocr_available: ocr.available,
             ocr_language: ocr.language_tag,
-            available_ocr_languages: ocr.available_languages,
             game_window_found: game_win.is_some(),
             game_window_title: game_win.as_ref().map(|w| {
                 if w.title.is_empty() {
@@ -83,8 +74,6 @@ impl AppState {
                 }
             }),
             game_window_rect: game_win.map(|w| w.rect),
-            storage_mode: self.storage.mode.clone(),
-            storage_dir: self.storage.base_dir.to_string_lossy().to_string(),
             hotkey: cfg.hotkey,
             hotkey_active: hk.active,
             hotkey_error: hk.error.clone(),
@@ -135,24 +124,23 @@ async fn execute_live_recognition(app: &AppHandle) -> Result<RecognitionRunResul
     }
     let _guard = ResetGuard(&state.is_recognizing);
 
-    // 若悬浮层正在显示，先短暂隐藏确保截图不被旧徽章/调试框污染
+    // 若悬浮层正在显示，先短暂隐藏确保截图不被旧徽章污染
     if state.overlay.is_visible() {
         state.overlay.hide(app);
         tokio::time::sleep(Duration::from_millis(45)).await;
     }
 
-    let cfg = state.snapshot_config();
     let datasets = state.repository.read().unwrap().snapshot_bundle();
 
     let (result, window_rect) = tokio::task::spawn_blocking(move || {
-        let captured = capture_game_frame(&cfg).map_err(|e| e.to_string())?;
+        let captured = capture_game_frame().map_err(|e| e.to_string())?;
         let window_title = if captured.window.title.is_empty() {
             captured.window.process_name.clone()
         } else {
             captured.window.title.clone()
         };
         let run_result =
-            recognize_auto(&captured.image, &cfg, &datasets, window_title, false)
+            recognize_auto(&captured.image, &datasets, window_title, false)
                 .map_err(|e| e.to_string())?;
         Ok::<_, String>((run_result, captured.window.rect))
     })
@@ -313,7 +301,6 @@ fn update_hotkey(
             Ok(state.build_system_status())
         }
         Err(err) => {
-            // 注册失败时尽量恢复原有快捷键，避免用户失去可用热键
             if old_hotkey != normalized {
                 let rollback = register_configured_hotkey(&app, &old_hotkey);
                 let mut hk = state.hotkey_status.lock().unwrap();
@@ -371,16 +358,6 @@ fn set_hotkey_paused(
 }
 
 #[tauri::command]
-fn reset_default_regions() -> Vec<AugmentSlotRegion> {
-    default_augment_regions()
-}
-
-#[tauri::command]
-fn reset_default_armory_region() -> ArmoryRegion {
-    default_armory_region()
-}
-
-#[tauri::command]
 fn get_system_status(state: State<'_, AppState>) -> SystemStatus {
     state.build_system_status()
 }
@@ -408,144 +385,6 @@ async fn sync_datasets(app: AppHandle) -> Result<SyncDatasetsResult, String> {
 #[tauri::command]
 fn get_last_recognition(state: State<'_, AppState>) -> Option<RecognitionRunResult> {
     state.last_recognition.lock().unwrap().clone()
-}
-
-#[tauri::command]
-async fn trigger_recognition(app: AppHandle) -> Result<RecognitionRunResult, String> {
-    execute_live_recognition(&app).await
-}
-
-#[tauri::command]
-fn hide_overlay(app: AppHandle, state: State<'_, AppState>) {
-    state.overlay.hide(&app);
-}
-
-#[tauri::command]
-fn preview_overlay(app: AppHandle, state: State<'_, AppState>, result: RecognitionRunResult) {
-    let cfg = state.snapshot_config();
-    let rect = find_game_window(&cfg).map(|w| w.rect);
-    state.overlay.show(
-        &app,
-        rect,
-        result.task_id,
-        result.slots,
-        result.notice,
-        &cfg,
-    );
-}
-
-#[tauri::command]
-async fn capture_calibration_snapshot(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<CalibrationSnapshot, String> {
-    if state.overlay.is_visible() {
-        state.overlay.hide(&app);
-        tokio::time::sleep(Duration::from_millis(45)).await;
-    }
-
-    let cfg = state.snapshot_config();
-    tokio::task::spawn_blocking(move || {
-        let captured = capture_game_frame(&cfg).map_err(|e| e.to_string())?;
-        let (width, height) = captured.image.dimensions();
-        let mut buf = Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(captured.image)
-            .write_to(&mut buf, ImageFormat::Jpeg)
-            .map_err(|e| format!("编码校准预览图失败: {e}"))?;
-        let b64 = BASE64.encode(buf.into_inner());
-        let label = if captured.window.title.is_empty() {
-            captured.window.process_name
-        } else {
-            captured.window.title
-        };
-        Ok(CalibrationSnapshot {
-            data_url: format!("data:image/jpeg;base64,{b64}"),
-            width,
-            height,
-            source_label: label,
-        })
-    })
-    .await
-    .map_err(|e| format!("抓帧异常: {e}"))?
-}
-
-#[tauri::command]
-async fn recognize_image_base64(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    image_base64: String,
-    mode: Option<String>,
-    regions: Option<Vec<AugmentSlotRegion>>,
-    armory_region: Option<ArmoryRegion>,
-    show_on_overlay: bool,
-) -> Result<RecognitionRunResult, String> {
-    let mut cfg = state.snapshot_config();
-    if let Some(r) = regions {
-        cfg.augment_regions = r;
-    }
-    if let Some(ar) = armory_region {
-        cfg.armory_region = ar;
-    }
-    let datasets = state.repository.read().unwrap().snapshot_bundle();
-    let active_mode = mode.unwrap_or_else(|| "auto".to_string());
-
-    let result = tokio::task::spawn_blocking(move || {
-        let payload = image_base64
-            .split_once(',')
-            .map(|(_, b)| b)
-            .unwrap_or(image_base64.as_str());
-        let bytes = BASE64
-            .decode(payload.trim())
-            .map_err(|e| format!("Base64 解码失败: {e}"))?;
-        let decoded = image::load_from_memory(&bytes)
-            .map_err(|e| format!("图片解析失败（支持 PNG/JPG/BMP/WebP）: {e}"))?
-            .to_rgba8();
-
-        match active_mode.as_str() {
-            "augment" => run_with_regions(
-                &decoded,
-                &cfg.augment_regions,
-                &datasets.augments,
-                "本地截图模拟".to_string(),
-                true,
-            )
-            .map_err(|e| e.to_string()),
-            "item" => run_with_armory_region(
-                &decoded,
-                &cfg.armory_region,
-                &datasets.items,
-                "本地截图模拟".to_string(),
-                true,
-                true,
-            )
-            .map_err(|e| e.to_string()),
-            _ => recognize_auto(&decoded, &cfg, &datasets, "本地截图模拟".to_string(), true)
-                .map_err(|e| e.to_string()),
-        }
-    })
-    .await
-    .map_err(|e| format!("模拟识别异常: {e}"))??;
-
-    if result.task_id != "none" {
-        let mut last = state.last_recognition.lock().unwrap();
-        *last = Some(result.clone());
-        let _ = app.emit("hexlens://recognition-updated", &result);
-    }
-
-    if show_on_overlay {
-        let cfg_latest = state.snapshot_config();
-        let rect = find_game_window(&cfg_latest).map(|w| w.rect);
-        state.overlay.show(
-            &app,
-            rect,
-            result.task_id.clone(),
-            result.slots.clone(),
-            result.notice.clone(),
-            &cfg_latest,
-        );
-    }
-
-    Ok(result)
 }
 
 #[cfg(windows)]
@@ -616,7 +455,6 @@ fn restart_as_admin(app: AppHandle) -> Result<(), String> {
             return Err("未完成管理员权限提升（可能取消了 UAC 授权）".to_string());
         }
 
-        // 先注销当前进程已绑定的全局热键，再退出让新管理员实例顺利接管
         let _ = app.global_shortcut().unregister_all();
         app.exit(0);
     }
@@ -639,36 +477,16 @@ fn open_windows_language_settings() -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn open_data_directory(state: State<'_, AppState>) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("explorer")
-            .arg(&state.storage.base_dir)
-            .spawn()
-            .map_err(|e| format!("打开数据目录失败: {e}"))?;
-    }
-    Ok(())
-}
-
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "打开 HexLens 主界面", true, None::<&str>)?;
-    let trigger_item = MenuItem::with_id(app, "trigger", "立即识别（符文 / 装备）", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "打开 HexLens", true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, "hide_overlay", "隐藏悬浮标签", true, None::<&str>)?;
-    let sync_item = MenuItem::with_id(app, "sync", "刷新 MetaTFT 数据", true, None::<&str>)?;
+    let sync_item = MenuItem::with_id(app, "sync", "刷新评级数据", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
-        &[
-            &show_item,
-            &trigger_item,
-            &hide_item,
-            &sync_item,
-            &sep,
-            &quit_item,
-        ],
+        &[&show_item, &hide_item, &sync_item, &sep, &quit_item],
     )?;
 
     let mut builder = TrayIconBuilder::with_id("hexlens-tray")
@@ -677,14 +495,6 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
-            "trigger" => {
-                let app_clone = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(err) = execute_live_recognition(&app_clone).await {
-                        let _ = app_clone.emit("hexlens://error", err);
-                    }
-                });
-            }
             "hide_overlay" => {
                 let state = app.state::<AppState>();
                 state.overlay.hide(app);
@@ -740,7 +550,6 @@ pub fn run() {
     let storage = StoragePaths::resolve().expect("无法初始化 HexLens 本地存储目录");
     let initial_config = storage.load_config();
     let repository = DatasetRepository::load_initial(&storage);
-    let auto_sync = initial_config.auto_sync_on_startup;
     let initial_hotkey = initial_config.hotkey.clone();
 
     let app_state = AppState {
@@ -787,38 +596,30 @@ pub fn run() {
                 }
             }
 
-            if auto_sync {
-                let app_clone = handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    match execute_datasets_sync(&app_clone).await {
-                        Ok(res) => {
-                            if let Some(w) = res.warning {
-                                warn!("启动后台同步部分告警: {}", w);
-                            }
-                        }
-                        Err(err) => {
-                            warn!("启动后台同步 MetaTFT 数据失败（将继续使用本地缓存/种子数据）: {}", err);
+            let app_clone = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                match execute_datasets_sync(&app_clone).await {
+                    Ok(res) => {
+                        if let Some(w) = res.warning {
+                            warn!("启动后台同步部分告警: {}", w);
                         }
                     }
-                });
-            }
+                    Err(err) => {
+                        warn!(
+                            "启动后台同步 MetaTFT 数据失败（将继续使用本地缓存/种子数据）: {}",
+                            err
+                        );
+                    }
+                }
+            });
 
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    let minimize = window
-                        .app_handle()
-                        .state::<AppState>()
-                        .snapshot_config()
-                        .minimize_to_tray;
-                    if minimize {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    } else {
-                        window.app_handle().exit(0);
-                    }
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
         })
@@ -827,22 +628,14 @@ pub fn run() {
             save_config,
             update_hotkey,
             set_hotkey_paused,
-            reset_default_regions,
-            reset_default_armory_region,
             get_system_status,
             get_datasets_summary,
             list_augments,
             list_items,
             sync_datasets,
             get_last_recognition,
-            trigger_recognition,
-            hide_overlay,
-            preview_overlay,
-            capture_calibration_snapshot,
-            recognize_image_base64,
             restart_as_admin,
             open_windows_language_settings,
-            open_data_directory,
         ])
         .run(tauri::generate_context!())
         .expect("启动 HexLens 应用失败");

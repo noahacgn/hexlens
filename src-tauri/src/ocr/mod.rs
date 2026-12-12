@@ -18,7 +18,6 @@ pub enum OcrError {
 pub struct OcrStatus {
     pub available: bool,
     pub language_tag: String,
-    pub available_languages: Vec<String>,
 }
 
 /// 合并 Windows OCR 在中文字符间自动插入的多余空格，保留英文/罗马数字间的必要语义
@@ -114,7 +113,6 @@ mod win {
             return OcrStatus {
                 available: true,
                 language_tag: tag,
-                available_languages: langs,
             };
         }
 
@@ -126,7 +124,6 @@ mod win {
                         return OcrStatus {
                             available: true,
                             language_tag: tag_str,
-                            available_languages: langs,
                         };
                     }
                 }
@@ -136,7 +133,6 @@ mod win {
         OcrStatus {
             available: false,
             language_tag: String::new(),
-            available_languages: langs,
         }
     }
 
@@ -223,7 +219,6 @@ pub fn check_ocr_status() -> OcrStatus {
     OcrStatus {
         available: false,
         language_tag: String::new(),
-        available_languages: Vec::new(),
     }
 }
 

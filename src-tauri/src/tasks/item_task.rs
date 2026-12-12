@@ -9,8 +9,8 @@ use crate::capture::preprocess::{
     prepare_ocr_tiled_line,
 };
 use crate::models::{
-    AppConfig, ArmoryRegion, AugmentRarity, DatasetBundle, ItemDataset, RecognitionRunResult,
-    RelativeBox, SlotRecognitionResult,
+    default_armory_region, ArmoryRegion, AugmentRarity, DatasetBundle, ItemDataset,
+    RecognitionRunResult, RelativeBox, SlotRecognitionResult,
 };
 use crate::ocr::matcher::match_item;
 use crate::ocr::{OcrError, OcrSession};
@@ -38,14 +38,14 @@ impl RecognitionTask for ItemRecognitionTask {
     fn execute_on_image(
         &self,
         image: &RgbaImage,
-        config: &AppConfig,
         datasets: &DatasetBundle,
         window_title: String,
         from_sample: bool,
     ) -> Result<RecognitionRunResult, OcrError> {
+        let region = default_armory_region();
         run_with_armory_region(
             image,
-            &config.armory_region,
+            &region,
             &datasets.items,
             window_title,
             from_sample,

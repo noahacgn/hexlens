@@ -10,7 +10,7 @@ use crate::capture::preprocess::{
     prepare_ocr_tiled_line, strip_anchored_ocr_text, ANCHOR_CHAR,
 };
 use crate::models::{
-    AppConfig, AugmentDataset, AugmentRarity, AugmentSlotRegion, DatasetBundle,
+    default_augment_regions, AugmentDataset, AugmentRarity, AugmentSlotRegion, DatasetBundle,
     RecognitionRunResult, SlotRecognitionResult,
 };
 use crate::ocr::matcher::{match_augment, match_augment_by_description};
@@ -31,14 +31,14 @@ impl RecognitionTask for AugmentRecognitionTask {
     fn execute_on_image(
         &self,
         image: &RgbaImage,
-        config: &AppConfig,
         datasets: &DatasetBundle,
         window_title: String,
         from_sample: bool,
     ) -> Result<RecognitionRunResult, OcrError> {
+        let regions = default_augment_regions();
         run_with_regions(
             image,
-            &config.augment_regions,
+            &regions,
             &datasets.augments,
             window_title,
             from_sample,
@@ -234,8 +234,8 @@ mod tests {
     fn windows_ocr_smoke_on_sample_if_present() {
         let status = check_ocr_status();
         println!(
-            "OCR status: available={}, lang={}, all={:?}",
-            status.available, status.language_tag, status.available_languages
+            "OCR status: available={}, lang={}",
+            status.available, status.language_tag
         );
         let sample_path = std::env::var("HEXLENS_SAMPLE_IMAGE").ok();
         let Some(path) = sample_path else {

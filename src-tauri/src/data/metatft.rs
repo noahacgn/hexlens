@@ -21,14 +21,12 @@ const DEFAULT_ITEM_RANK_LABEL: &str = "钻石+ · 近3天";
 #[derive(Debug, Clone)]
 pub struct MetaTftProvider {
     pub proxy_url: String,
-    pub mirror_base_url: String,
 }
 
 impl MetaTftProvider {
-    pub fn new(proxy_url: String, mirror_base_url: String) -> Self {
+    pub fn new(proxy_url: String) -> Self {
         Self {
             proxy_url: proxy_url.trim().to_string(),
-            mirror_base_url: mirror_base_url.trim().to_string(),
         }
     }
 
@@ -45,17 +43,6 @@ impl MetaTftProvider {
         }
 
         builder.build().map_err(DataError::Http)
-    }
-
-    fn apply_mirror(&self, raw_url: &str) -> String {
-        if self.mirror_base_url.is_empty() {
-            return raw_url.to_string();
-        }
-        if self.mirror_base_url.contains("{url}") {
-            return self.mirror_base_url.replace("{url}", raw_url);
-        }
-        let base = self.mirror_base_url.trim_end_matches('/');
-        format!("{base}/{raw_url}")
     }
 }
 
@@ -352,10 +339,9 @@ impl MetaTftProvider {
         &self,
         client: &Client,
     ) -> Result<MetaTftTiersResponse, DataError> {
-        let tiers_url = self.apply_mirror(METATFT_TIERS_URL);
-        info!("开始同步 MetaTFT 强化符文评级: {}", tiers_url);
+        info!("开始同步 MetaTFT 强化符文评级: {}", METATFT_TIERS_URL);
         client
-            .get(&tiers_url)
+            .get(METATFT_TIERS_URL)
             .send()
             .await?
             .error_for_status()?
@@ -368,10 +354,9 @@ impl MetaTftProvider {
         &self,
         client: &Client,
     ) -> Result<MetaTftItemsResponse, DataError> {
-        let items_url = self.apply_mirror(METATFT_ITEMS_URL);
-        info!("开始同步 MetaTFT 装备统计数据: {}", items_url);
+        info!("开始同步 MetaTFT 装备统计数据: {}", METATFT_ITEMS_URL);
         client
-            .get(&items_url)
+            .get(METATFT_ITEMS_URL)
             .send()
             .await?
             .error_for_status()?
@@ -385,8 +370,7 @@ impl MetaTftProvider {
         client: &Client,
         tft_set: &str,
     ) -> Result<MetaTftLookupResponse, DataError> {
-        let lookup_raw_url = METATFT_LOOKUP_TEMPLATE.replace("{set}", tft_set);
-        let lookup_url = self.apply_mirror(&lookup_raw_url);
+        let lookup_url = METATFT_LOOKUP_TEMPLATE.replace("{set}", tft_set);
         info!("拉取 MetaTFT 中文词库: {}", lookup_url);
         client
             .get(&lookup_url)
@@ -1110,27 +1094,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mirror_url_formatting() {
-        let p1 = MetaTftProvider::new(String::new(), String::new());
-        assert_eq!(p1.apply_mirror("https://a.com/x"), "https://a.com/x");
-
-        let p2 = MetaTftProvider::new(String::new(), "https://mirror.test/".to_string());
-        assert_eq!(
-            p2.apply_mirror("https://a.com/x"),
-            "https://mirror.test/https://a.com/x"
-        );
-
-        let p3 = MetaTftProvider::new(
-            String::new(),
-            "https://proxy.test/fetch?target={url}".to_string(),
-        );
-        assert_eq!(
-            p3.apply_mirror("https://a.com/x"),
-            "https://proxy.test/fetch?target=https://a.com/x"
-        );
-    }
-
-    #[test]
     fn merge_preserves_duplicate_api_name_variants_and_aligns_tencent() {
         let tier_rows = vec![MetaTftTierRow {
             label: Some("A".into()),
@@ -1514,7 +1477,7 @@ mod tests {
         if std::env::var("HEXLENS_LIVE_SYNC").ok().as_deref() != Some("1") {
             return;
         }
-        let provider = MetaTftProvider::new(String::new(), String::new());
+        let provider = MetaTftProvider::new(String::new());
         let (aug_res, item_res) = provider.fetch_all().await;
         let dataset = aug_res.expect("live augment sync failed");
         let items = item_res.expect("live item sync failed");
