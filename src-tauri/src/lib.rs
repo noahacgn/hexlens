@@ -5,6 +5,7 @@ pub mod hotkey;
 pub mod models;
 pub mod ocr;
 pub mod overlay;
+pub mod single_instance;
 pub mod tasks;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,9 @@ use crate::models::{
 };
 use crate::ocr::check_ocr_status;
 use crate::overlay::OverlayController;
+use crate::single_instance::{
+    has_elevated_restart_arg, AcquireOutcome, SingleInstanceGuard, ELEVATED_RESTART_ARG,
+};
 use crate::tasks::recognize_auto;
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +53,7 @@ pub struct AppState {
     hotkey_status: Mutex<HotkeyStatus>,
     is_recognizing: AtomicBool,
     overlay: Arc<OverlayController>,
+    instance_guard: Mutex<Option<SingleInstanceGuard>>,
 }
 
 impl AppState {
@@ -422,7 +427,7 @@ fn is_current_process_elevated() -> bool {
 }
 
 #[tauri::command]
-fn restart_as_admin(app: AppHandle) -> Result<(), String> {
+fn restart_as_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -433,6 +438,10 @@ fn restart_as_admin(app: AppHandle) -> Result<(), String> {
 
         let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
         let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+        let args_wide: Vec<u16> = ELEVATED_RESTART_ARG
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let dir_wide: Option<Vec<u16>> = exe
             .parent()
             .map(|p| p.as_os_str().encode_wide().chain(Some(0)).collect());
@@ -442,7 +451,7 @@ fn restart_as_admin(app: AppHandle) -> Result<(), String> {
                 HWND::default(),
                 w!("runas"),
                 PCWSTR(exe_wide.as_ptr()),
-                PCWSTR::null(),
+                PCWSTR(args_wide.as_ptr()),
                 dir_wide
                     .as_ref()
                     .map(|d| PCWSTR(d.as_ptr()))
@@ -455,12 +464,15 @@ fn restart_as_admin(app: AppHandle) -> Result<(), String> {
             return Err("未完成管理员权限提升（可能取消了 UAC 授权）".to_string());
         }
 
+        if let Ok(mut guard) = state.instance_guard.lock() {
+            guard.take();
+        }
         let _ = app.global_shortcut().unregister_all();
         app.exit(0);
     }
     #[cfg(not(windows))]
     {
-        let _ = app;
+        let _ = (app, state);
     }
     Ok(())
 }
@@ -547,6 +559,16 @@ pub fn run() {
         )
         .try_init();
 
+    let wait_for_restart = has_elevated_restart_arg(std::env::args().skip(1));
+    let instance_guard = match SingleInstanceGuard::acquire(wait_for_restart) {
+        AcquireOutcome::Primary(guard) => Some(guard),
+        AcquireOutcome::AlreadyRunning => {
+            info!("检测到已有 HexLens 实例在运行，已唤起主窗口并退出重复进程");
+            return;
+        }
+        AcquireOutcome::Unavailable => None,
+    };
+
     let storage = StoragePaths::resolve().expect("无法初始化 HexLens 本地存储目录");
     let initial_config = storage.load_config();
     let repository = DatasetRepository::load_initial(&storage);
@@ -564,6 +586,7 @@ pub fn run() {
         }),
         is_recognizing: AtomicBool::new(false),
         overlay: Arc::new(OverlayController::default()),
+        instance_guard: Mutex::new(instance_guard),
     };
 
     tauri::Builder::default()
@@ -572,6 +595,18 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle();
             let state = handle.state::<AppState>();
+
+            if let Ok(mut guard) = state.instance_guard.lock() {
+                if let Some(ref mut g) = *guard {
+                    let app_for_activate = handle.clone();
+                    g.start_activation_listener(move || {
+                        let app_inner = app_for_activate.clone();
+                        let _ = app_for_activate.run_on_main_thread(move || {
+                            show_main_window(&app_inner);
+                        });
+                    });
+                }
+            }
 
             state.overlay.setup_window(handle);
 
