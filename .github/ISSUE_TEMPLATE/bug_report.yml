@@ -1,0 +1,64 @@
+name: 问题反馈 / 识别异常
+description: 反馈软件报错、无法启动、快捷键失效或符文/装备识别不准等问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量填写以下信息，帮助我们快速定位并修复问题（小白直接按实际情况选填即可）。
+
+  - type: dropdown
+    id: issue_type
+    attributes:
+      label: 问题类型
+      options:
+        - 强化符文识别错误 / 未识别
+        - 装备武器库识别错误 / 未识别
+        - 按快捷键无反应 / 看不到悬浮窗
+        - 启动失败 / 提示缺少 OCR 语言包
+        - 数据同步失败 / 网络代理问题
+        - 其他问题
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: HexLens 版本号
+      placeholder: 例如：v0.1.0（下载的文件名里有）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: display_mode
+    attributes:
+      label: 游戏显示模式
+      options:
+        - 无边框窗口
+        - 窗口模式
+        - 独占全屏
+        - 不确定 / 还没进游戏
+    validations:
+      required: true
+
+  - type: input
+    id: resolution
+    attributes:
+      label: 屏幕分辨率与系统缩放
+      placeholder: 例如：1920x1080 缩放 100%，或 2560x1440 缩放 125%
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 详细描述与复现步骤
+      placeholder: 请描述当时在做什么、预期看到什么、实际发生了什么。如果是识别错误，请写明游戏里实际的符文/装备名称。
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图或报错信息（强烈推荐）
+      description: 可直接将游戏画面截图（建议先遮挡个人 ID）或软件提示截图粘贴到下方。
+      placeholder: 在此粘贴图片或报错文字...
