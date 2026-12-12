@@ -1,4 +1,4 @@
-export const DEFAULT_HOTKEY = "Alt+Q";
+export const DEFAULT_HOTKEY = "Backquote";
 
 export interface HotkeyPreset {
   value: string;
@@ -10,12 +10,12 @@ export const PRESET_HOTKEYS: HotkeyPreset[] = [
   {
     value: "Backquote",
     label: "`",
-    title: "Esc 下方波浪键 / 反引号，左手单键一键触发",
+    title: "Esc 下方波浪键（默认），左手单键一键触发",
   },
   {
     value: "Alt+Q",
     label: "Alt+Q",
-    title: "默认组合键，不影响正常打字",
+    title: "组合键，不影响日常打字",
   },
   {
     value: "F3",

@@ -2,7 +2,7 @@
   "name": "hexlens",
   "private": true,
   "version": "0.1.0",
-  "description": "HexLens（海克斯视界）— 云顶之弈 S19 轻量级强化符文快捷键 OCR 评级工具",
+  "description": "HexLens（海克斯视界）：云顶之弈 S19 轻量级强化符文与装备武器库 OCR 评级工具",
   "type": "module",
   "scripts": {
     "dev": "vite",

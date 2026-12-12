@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, Keyboard, RotateCcw } from "lucide-react";
+import { AlertCircle, Keyboard } from "lucide-react";
 import { api } from "../lib/api";
 import {
-  DEFAULT_HOTKEY,
   PRESET_HOTKEYS,
   extractEventModifiers,
   formatHotkeyVerboseLabel,
@@ -28,6 +27,7 @@ export function HotkeyRecorder({
   const [heldMods, setHeldMods] = useState<string[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const pausedRef = useRef(false);
   const skipResumeRef = useRef(false);
 
@@ -63,7 +63,6 @@ export function HotkeyRecorder({
     setHeldMods([]);
     setLocalError(null);
 
-    // 录制期间先暂停后端全局热键，防止当前已绑定按键抢占录制事件
     void api.setHotkeyPaused(true).catch(() => {
       if (!cancelled) pausedRef.current = false;
     });
@@ -91,11 +90,10 @@ export function HotkeyRecorder({
       }
 
       if (!hotkey) {
-        setLocalError("暂不支持该按键，请换一个单键（如 `、F3、小键盘）或组合键");
+        setLocalError("暂不支持该按键，请换用其他单键或组合键");
         return;
       }
 
-      // 将由 onCommit -> update_hotkey 直接完成注册并取消暂停，避免 cleanup 竞态重注册旧热键
       skipResumeRef.current = true;
       pausedRef.current = false;
       setHeldMods([]);
@@ -107,18 +105,26 @@ export function HotkeyRecorder({
       setHeldMods(extractEventModifiers(e));
     };
 
+    const handlePointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setRecording(false);
+      }
+    };
+
     const handleBlur = () => {
       setRecording(false);
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("keyup", handleKeyUp, true);
+    window.addEventListener("mousedown", handlePointerDown);
     window.addEventListener("blur", handleBlur);
 
     return () => {
       cancelled = true;
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("keyup", handleKeyUp, true);
+      window.removeEventListener("mousedown", handlePointerDown);
       window.removeEventListener("blur", handleBlur);
       setHeldMods([]);
       if (!skipResumeRef.current) {
@@ -133,121 +139,102 @@ export function HotkeyRecorder({
 
   const handleSelectPreset = (presetValue: string) => {
     if (saving) return;
-    if (presetValue === value && active && !error && !recording) {
+    if (presetValue === value && active && !error) {
       setLocalError(null);
+      setRecording(false);
       return;
     }
-    if (recording) {
-      skipResumeRef.current = true;
-      pausedRef.current = false;
-      setRecording(false);
-    }
+    skipResumeRef.current = true;
+    pausedRef.current = false;
+    setRecording(false);
     void commitHotkey(presetValue);
   };
 
-  const riskHint = getHotkeyRiskHint(value);
   const displayError = localError ?? error ?? null;
+  const riskHint = getHotkeyRiskHint(value);
 
   const buttonText = recording
     ? heldMods.length > 0
-      ? `${heldMods.join(" + ")} + 请按主键...`
-      : "请按下任意单键或组合键（Esc 取消）..."
+      ? `${heldMods.join(" + ")} + ...`
+      : "按下任意键..."
     : saving
-      ? "正在应用快捷键..."
+      ? "应用中..."
       : formatHotkeyVerboseLabel(value);
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => setRecording((v) => !v)}
-          className={`flex min-w-[230px] items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-sm font-mono transition disabled:cursor-wait disabled:opacity-70 ${
-            recording
-              ? "border-cyan-400 bg-cyan-500/15 text-cyan-200 shadow-[0_0_0_2px_rgba(34,211,238,0.2)]"
-              : displayError
-                ? "border-amber-500/60 bg-slate-900/90 text-amber-100 hover:border-amber-400"
-                : "border-slate-700 bg-slate-900/90 text-slate-100 hover:border-cyan-500/60"
-          }`}
-        >
-          <span className="flex items-center gap-2 truncate">
-            <Keyboard
-              className={`h-4 w-4 shrink-0 ${
-                recording ? "animate-pulse text-cyan-300" : "text-cyan-400"
-              }`}
-            />
-            <span className="truncate">{buttonText}</span>
-          </span>
-          {!recording && !saving && (
-            <span className="shrink-0 text-[11px] font-sans text-slate-400">
-              点击录制
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          disabled={saving || (value === DEFAULT_HOTKEY && active && !displayError)}
-          title={`恢复默认 ${DEFAULT_HOTKEY}`}
-          onClick={() => handleSelectPreset(DEFAULT_HOTKEY)}
-          className="rounded-xl border border-slate-700/80 bg-slate-900/70 p-2 text-slate-400 transition hover:border-slate-600 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <RotateCcw className="h-4 w-4" />
-        </button>
-      </div>
-
-      {/* Quick preset chips */}
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        <span className="text-slate-500">常用预设：</span>
-        {PRESET_HOTKEYS.map((preset) => {
-          const isCurrent = value === preset.value;
-          return (
-            <button
-              key={preset.value}
-              type="button"
-              disabled={saving}
-              title={preset.title}
-              onClick={() => handleSelectPreset(preset.value)}
-              className={`rounded-md border px-2 py-0.5 font-mono transition disabled:opacity-50 ${
-                isCurrent
-                  ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
-                  : "border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-600 hover:text-slate-200"
-              }`}
-            >
-              {preset.label}
-            </button>
-          );
-        })}
-        {active && !displayError && !recording && (
-          <span className="ml-1 inline-flex items-center gap-1 text-emerald-400/90">
-            <CheckCircle2 className="h-3 w-3" />
-            已生效
-          </span>
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => setRecording((v) => !v)}
+        className={`flex h-9 w-full items-center justify-between gap-2 rounded-lg border px-3 text-compact font-medium tabular-nums transition-[border-color,background-color,color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:cursor-wait disabled:opacity-65 ${
+          recording
+            ? "border-[var(--color-brass)] bg-[var(--color-brass-wash)] text-[var(--color-brass-bright)]"
+            : displayError
+              ? "border-[var(--color-amber)]/60 bg-[var(--color-canvas)] text-[var(--color-amber)] hover:border-[var(--color-amber)]"
+              : "border-[var(--color-line-subtle)] bg-[var(--color-canvas)] text-[var(--color-ink)] hover:border-[var(--color-line-strong)]"
+        }`}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <Keyboard
+            className={`h-3.5 w-3.5 shrink-0 ${
+              recording ? "text-[var(--color-brass-bright)]" : "text-[var(--color-brass)]"
+            }`}
+          />
+          <span className="truncate">{buttonText}</span>
+        </span>
+        {!recording && !saving && (
+          <span className="shrink-0 text-compact text-[var(--color-ink-muted)]">更改</span>
         )}
-      </div>
+      </button>
 
-      {displayError && (
-        <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-amber-200">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-          <span>{displayError}</span>
+      {recording && (
+        <div
+          role="dialog"
+          aria-label="快捷键预设与提示"
+          className="absolute top-[calc(100%+6px)] left-0 z-40 w-72 rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-elevated)] p-3 shadow-[0_18px_40px_rgba(0,0,0,0.72)]"
+        >
+          <div className="text-compact text-[var(--color-ink-secondary)]">
+            直接按键录制，按 Esc 取消，或快捷选用：
+          </div>
+          <div className="mt-2.5 grid grid-cols-4 overflow-hidden rounded-lg border border-[var(--color-line-subtle)] bg-[var(--color-canvas)]">
+            {PRESET_HOTKEYS.map((preset, idx) => {
+              const isCurrent = value === preset.value;
+              return (
+                <button
+                  key={preset.value}
+                  type="button"
+                  title={preset.title}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleSelectPreset(preset.value)}
+                  className={`py-1.5 text-center text-compact font-medium tabular-nums transition-[color,background-color] duration-150 ${
+                    idx > 0 ? "border-l border-[var(--color-line-subtle)]" : ""
+                  } ${
+                    isCurrent
+                      ? "bg-[var(--color-brass-wash)] text-[var(--color-brass-bright)]"
+                      : "text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)]"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {riskHint && riskHint.level === "warn" && (
+            <p className="mt-2.5 text-compact text-[var(--color-amber)]">
+              {riskHint.text}
+            </p>
+          )}
         </div>
       )}
 
-      {!displayError && riskHint && (
-        <div
-          className={`flex items-start gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed ${
-            riskHint.level === "warn"
-              ? "border-amber-500/30 bg-amber-500/8 text-amber-200/90"
-              : "border-slate-800 bg-slate-950/60 text-slate-400"
-          }`}
-        >
-          <Info
-            className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-              riskHint.level === "warn" ? "text-amber-400" : "text-cyan-400/80"
-            }`}
-          />
-          <span>{riskHint.text}</span>
+      {displayError && !recording && (
+        <div className="mt-1.5 flex items-center gap-1.5 text-compact text-[var(--color-amber)]">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate" title={displayError}>
+            {displayError}
+          </span>
         </div>
       )}
     </div>

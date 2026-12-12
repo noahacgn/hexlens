@@ -1,16 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { Sidebar, type NavTab } from "./components/Sidebar";
-import { DashboardPage } from "./pages/DashboardPage";
-import { CalibrationPage } from "./pages/CalibrationPage";
+import { TopBar, type NavTab } from "./components/TopBar";
+import { OverviewPage } from "./pages/OverviewPage";
 import { ExplorerPage } from "./pages/ExplorerPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import { api } from "./lib/api";
 import { formatHotkeyLabel } from "./lib/hotkey";
 import type {
   AppConfig,
-  ArmoryRegion,
   AugmentRecord,
-  AugmentSlotRegion,
   DatasetsSummary,
   ItemRecord,
   RecognitionRunResult,
@@ -23,7 +19,7 @@ interface ToastState {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<NavTab>("dashboard");
+  const [tab, setTab] = useState<NavTab>("overview");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [summary, setSummary] = useState<DatasetsSummary | null>(null);
@@ -31,7 +27,6 @@ export default function App() {
   const [items, setItems] = useState<ItemRecord[]>([]);
   const [lastResult, setLastResult] = useState<RecognitionRunResult | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [recognizing, setRecognizing] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const notify = useCallback((message: string, isError = false) => {
@@ -40,7 +35,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 4000);
+    const timer = window.setTimeout(() => setToast(null), 3500);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -61,15 +56,14 @@ export default function App() {
       setItems(itemList);
       setLastResult(last);
     } catch (err) {
-      notify(`初始化加载失败: ${err}`, true);
+      notify(`初始化加载失败：${err}`, true);
     }
   }, [notify]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
 
-  // 订阅后端事件推送
   useEffect(() => {
     const unlisteners: (() => void)[] = [];
 
@@ -99,7 +93,6 @@ export default function App() {
     };
   }, [notify]);
 
-  // 定时轻量轮询游戏窗口状态（仅主界面打开时，每 4 秒一次）
   useEffect(() => {
     const timer = window.setInterval(async () => {
       if (document.hidden) return;
@@ -125,7 +118,7 @@ export default function App() {
         notify(`部分同步完成：${res.warning}`, true);
       } else {
         notify(
-          `同步成功：${res.summary.augments.tft_set}（符文 ${res.summary.augments.total_count} 条 · 装备 ${res.summary.items.total_count} 件）`,
+          `数据已更新：符文 ${res.summary.augments.total_count} 条 · 装备 ${res.summary.items.total_count} 件`,
         );
       }
     } catch (err) {
@@ -135,37 +128,38 @@ export default function App() {
     }
   }, [notify]);
 
-  const handleTrigger = useCallback(async () => {
-    setRecognizing(true);
-    try {
-      const res = await api.triggerRecognition();
-      if (res.task_id === "none") {
-        notify(res.notice ?? "未检测到强化符文或装备武器库");
-      } else {
-        setLastResult(res);
-        const label = res.task_id === "item" ? "装备" : "强化符文";
-        notify(`${label}识别完成，耗时 ${res.elapsed_ms} ms`);
-      }
-    } catch (err) {
-      notify(String(err), true);
-    } finally {
-      setRecognizing(false);
-    }
-  }, [notify]);
-
-  const handleSaveConfig = useCallback(
-    async (next: AppConfig) => {
+  const handleUpdateConfig = useCallback(
+    async (patch: Partial<AppConfig>) => {
+      if (!config) return;
+      const next: AppConfig = { ...config, ...patch };
+      setConfig(next);
       try {
         const nextStatus = await api.saveConfig(next);
         setConfig({ ...next, hotkey: nextStatus.hotkey });
         setStatus(nextStatus);
-        notify("配置已保存并立即生效");
       } catch (err) {
+        setConfig(config);
         notify(`保存配置失败：${err}`, true);
-        throw err;
       }
     },
-    [notify],
+    [config, notify],
+  );
+
+  const handleApplyProxyAndSync = useCallback(
+    async (nextProxyUrl: string) => {
+      if (!config) return;
+      const next: AppConfig = { ...config, proxy_url: nextProxyUrl };
+      try {
+        const nextStatus = await api.saveConfig(next);
+        setConfig({ ...next, hotkey: nextStatus.hotkey });
+        setStatus(nextStatus);
+      } catch (err) {
+        notify(`保存代理失败：${err}`, true);
+        return;
+      }
+      await handleSync();
+    },
+    [config, handleSync, notify],
   );
 
   const handleUpdateHotkey = useCallback(
@@ -174,37 +168,19 @@ export default function App() {
         const nextStatus = await api.updateHotkey(nextHotkey);
         setConfig((prev) => (prev ? { ...prev, hotkey: nextStatus.hotkey } : prev));
         setStatus(nextStatus);
-        notify(
-          `全局快捷键已切换为「${formatHotkeyLabel(nextStatus.hotkey)}」并立即生效`,
-        );
+        notify(`触发快捷键已更新为 ${formatHotkeyLabel(nextStatus.hotkey)}`);
       } catch (err) {
         try {
           const latestStatus = await api.getSystemStatus();
           setStatus(latestStatus);
         } catch {
-          // 忽略状态兜底刷新失败
+          // 忽略兜底状态刷新失败
         }
         notify(String(err), true);
         throw err;
       }
     },
     [notify],
-  );
-
-  const handleSaveRegions = useCallback(
-    async (nextRegions: AugmentSlotRegion[]) => {
-      if (!config) return;
-      await handleSaveConfig({ ...config, augment_regions: nextRegions });
-    },
-    [config, handleSaveConfig],
-  );
-
-  const handleSaveArmoryRegion = useCallback(
-    async (nextArmory: ArmoryRegion) => {
-      if (!config) return;
-      await handleSaveConfig({ ...config, armory_region: nextArmory });
-    },
-    [config, handleSaveConfig],
   );
 
   const handleRestartAsAdmin = useCallback(async () => {
@@ -217,84 +193,47 @@ export default function App() {
 
   if (!config || !status || !summary) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[#090d14] text-sm text-slate-400">
+      <div className="flex h-screen items-center justify-center bg-[var(--color-canvas)] text-body text-[var(--color-ink-muted)]">
         正在加载 HexLens...
       </div>
     );
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#090d14] text-slate-100">
-      <Sidebar
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--color-canvas)] text-[var(--color-ink)]">
+      <TopBar
         active={tab}
         onChange={setTab}
-        tftSet={summary.augments.tft_set}
-        patchVersion={summary.augments.patch_version || summary.items.patch_version}
-        hotkey={config.hotkey}
-        gameConnected={status.game_window_found}
+        status={status}
+        summary={summary}
+        proxyUrl={config.proxy_url}
+        syncing={syncing}
+        onSync={() => void handleSync()}
+        onApplyProxyAndSync={handleApplyProxyAndSync}
       />
 
-      <main className="relative flex-1 overflow-y-auto px-6 py-5">
-        {tab === "dashboard" && (
-          <DashboardPage
+      <main className="relative flex-1 overflow-y-auto">
+        {tab === "overview" ? (
+          <OverviewPage
             config={config}
             status={status}
-            summary={summary}
             lastResult={lastResult}
-            syncing={syncing}
-            recognizing={recognizing}
-            onSync={handleSync}
-            onTrigger={handleTrigger}
-            onHideOverlay={() => api.hideOverlay()}
-            onPreviewOverlay={(res) => api.previewOverlay(res)}
-            onOpenLanguageSettings={() => api.openWindowsLanguageSettings()}
-            onOpenDataDir={() => api.openDataDirectory()}
-            onRestartAsAdmin={handleRestartAsAdmin}
-            onGoCalibration={() => setTab("calibration")}
-            onGoSettings={() => setTab("settings")}
-          />
-        )}
-
-        {tab === "calibration" && (
-          <CalibrationPage
-            regions={config.augment_regions}
-            armoryRegion={config.armory_region}
-            onSaveRegions={handleSaveRegions}
-            onSaveArmoryRegion={handleSaveArmoryRegion}
-            onResetDefaultRegions={() => api.resetDefaultRegions()}
-            onResetDefaultArmoryRegion={() => api.resetDefaultArmoryRegion()}
-            onNotify={notify}
-          />
-        )}
-
-        {tab === "explorer" && (
-          <ExplorerPage
-            augments={augments}
-            items={items}
-            summary={summary}
-            syncing={syncing}
-            onSync={handleSync}
-          />
-        )}
-
-        {tab === "settings" && (
-          <SettingsPage
-            config={config}
-            status={status}
-            syncing={syncing}
-            onSave={handleSaveConfig}
+            onUpdateConfig={handleUpdateConfig}
             onUpdateHotkey={handleUpdateHotkey}
-            onSync={handleSync}
-            onOpenDataDir={() => api.openDataDirectory()}
+            onOpenLanguageSettings={() => void api.openWindowsLanguageSettings()}
+            onRestartAsAdmin={() => void handleRestartAsAdmin()}
           />
+        ) : (
+          <ExplorerPage augments={augments} items={items} summary={summary} />
         )}
 
         {toast && (
           <div
-            className={`fixed right-5 bottom-5 z-50 max-w-md rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-md ${
+            role="status"
+            className={`fixed right-5 bottom-5 z-50 max-w-sm rounded-lg border px-3.5 py-2.5 text-compact font-medium shadow-[0_14px_34px_rgba(0,0,0,0.72)] ${
               toast.isError
-                ? "border-rose-500/40 bg-rose-950/90 text-rose-100"
-                : "border-cyan-500/40 bg-slate-900/95 text-cyan-100"
+                ? "border-[var(--color-crimson)]/45 bg-[#1f1315] text-[#f8d7d7]"
+                : "border-[var(--color-line-strong)] bg-[var(--color-elevated)] text-[var(--color-ink)]"
             }`}
           >
             {toast.message}
