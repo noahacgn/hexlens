@@ -634,9 +634,20 @@ mod tests {
 
     #[test]
     fn seed_dataset_exact_names_match_themselves() {
-        use std::collections::HashMap;
+        use std::collections::{HashMap, HashSet};
 
         let dataset = crate::data::seed::load_seed_dataset();
+        let unique_apis: HashSet<&str> = dataset
+            .augments
+            .iter()
+            .map(|r| r.api_name.as_str())
+            .collect();
+        assert_eq!(
+            unique_apis.len(),
+            dataset.augments.len(),
+            "内置种子数据的 api_name 必须全局唯一"
+        );
+
         let mut key_counts: HashMap<(String, AugmentRarity), usize> = HashMap::new();
         for rec in &dataset.augments {
             *key_counts
@@ -658,6 +669,38 @@ mod tests {
                 rec.name, rec.rarity, matched.record.name, matched.record.api_name
             );
             assert_eq!(matched.confidence, 1.0);
+        }
+    }
+
+    #[test]
+    fn seed_dataset_distinguishes_duplicate_api_name_variants() {
+        let dataset = crate::data::seed::load_seed_dataset();
+
+        let cases = [
+            ("暴击符文", AugmentRarity::Silver, "DA_CritQuintessence", "暴击符文", "2-1"),
+            ("暴击符文+", AugmentRarity::Silver, "DA_CritQuintessencePlus", "暴击符文+", "3-2"),
+            ("手气不错", AugmentRarity::Silver, "DA_FeelingLucky", "手气不错", "3-2"),
+            ("手气不错+", AugmentRarity::Silver, "DA_FeelingLuckyPlus", "手气不错+", "4-2"),
+            ("蘑菇大礼包", AugmentRarity::Silver, "DA_BundleOShrooms", "蘑菇大礼包", "2-1"),
+            ("蘑菇大礼包 II", AugmentRarity::Gold, "DA_BundleOShroomsGold", "蘑菇大礼包 II", "2-1"),
+            ("蘑菇大礼包", AugmentRarity::Gold, "DA_BundleOShroomsGold", "蘑菇大礼包 II", "2-1"),
+            ("获得21金币", AugmentRarity::Gold, "DA_GainGold", "获得21金币", "3-2"),
+            ("获得21金币+", AugmentRarity::Gold, "DA_GainGoldPlus", "获得28金币", "4-2"),
+            ("获得28金币", AugmentRarity::Gold, "DA_GainGoldPlus", "获得28金币", "4-2"),
+            ("知识下载 II", AugmentRarity::Gold, "DA_KnowledgeDownloadII", "知识下载 II", "4-2"),
+        ];
+
+        for (query, rarity, expected_api, expected_name, expected_round) in cases {
+            let matched = match_augment(query, rarity, &dataset.augments)
+                .unwrap_or_else(|| panic!("未命中: {query} ({rarity:?})"));
+            assert_eq!(matched.record.api_name, expected_api, "query={query}");
+            assert_eq!(matched.record.name, expected_name, "query={query}");
+            assert!(
+                matched.record.rounds.iter().any(|r| r == expected_round),
+                "query={query} rounds={:?}",
+                matched.record.rounds
+            );
+            assert_eq!(matched.confidence, 1.0, "query={query}");
         }
     }
 
