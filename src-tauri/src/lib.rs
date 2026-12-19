@@ -19,10 +19,12 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tracing::{error, info, warn};
 
-use crate::capture::{capture_game_frame, find_game_window};
+use crate::capture::{
+    capture_foreground_game_frame, find_game_window, is_game_window_foreground,
+};
 use crate::config::StoragePaths;
 use crate::data::{fetch_latest_datasets, DatasetRepository};
-use crate::hotkey::{format_register_error, normalize_hotkey};
+use crate::hotkey::{format_register_error, normalize_hotkey, ForegroundGameWatcher};
 use crate::models::{
     AppConfig, AugmentRecord, DatasetsSummary, ItemRecord, RecognitionRunResult, SystemStatus,
 };
@@ -40,9 +42,16 @@ pub struct SyncDatasetsResult {
 }
 
 struct HotkeyStatus {
+    /// 配置的快捷键是否有效且未暂停（并非指此时一定向系统注册，未在游戏前台时会自动释放按键）
     active: bool,
+    /// 录制快捷键期间手动暂停
     paused: bool,
+    /// 当前已向操作系统注册的快捷键；游戏不在前台或暂停时为 None，不占用按键
+    registered_hotkey: Option<String>,
+    /// 最近一次校验或注册失败的错误信息
     error: Option<String>,
+    /// 最近一次已推送给前端的注册错误，避免频繁切窗重复弹窗
+    last_emitted_error: Option<String>,
 }
 
 pub struct AppState {
@@ -51,8 +60,10 @@ pub struct AppState {
     repository: RwLock<DatasetRepository>,
     last_recognition: Mutex<Option<RecognitionRunResult>>,
     hotkey_status: Mutex<HotkeyStatus>,
+    game_foreground: AtomicBool,
     is_recognizing: AtomicBool,
     overlay: Arc<OverlayController>,
+    focus_watcher: Mutex<Option<ForegroundGameWatcher>>,
     instance_guard: Mutex<Option<SingleInstanceGuard>>,
 }
 
@@ -107,12 +118,146 @@ fn register_configured_hotkey(app: &AppHandle, hotkey: &str) -> Result<String, S
         })
         .map_err(|e| format_register_error(&normalized, &e))?;
 
-    info!("已注册全局快捷键: {}", normalized);
     Ok(normalized)
 }
 
-async fn execute_live_recognition(app: &AppHandle) -> Result<RecognitionRunResult, String> {
+/// 在游戏未处于前台时探测按键是否可注册（检测系统保留键或与其他软件冲突），校验完成后立即释放按键。
+fn probe_hotkey_availability(app: &AppHandle, hotkey: &str) -> Result<String, String> {
+    let normalized = normalize_hotkey(hotkey)?;
+    let manager = app.global_shortcut();
+    let _ = manager.unregister_all();
+    manager
+        .register(normalized.as_str())
+        .map_err(|e| format_register_error(&normalized, &e))?;
+    let _ = manager.unregister_all();
+    Ok(normalized)
+}
+
+/// 根据「是否暂停录制」与「游戏窗口是否位于前台」同步系统热键注册状态；
+/// 仅游戏在前台且未暂停时注册，切出游戏立即注销以释放按键。
+fn reconcile_hotkey_registration(app: &AppHandle, probe_if_unarmed: bool) {
     let state = app.state::<AppState>();
+    let configured = state.snapshot_config().hotkey;
+    let game_foreground = state.game_foreground.load(Ordering::SeqCst);
+
+    let mut hk = state.hotkey_status.lock().unwrap();
+    if hk.paused || !game_foreground {
+        if let Some(prev) = hk.registered_hotkey.take() {
+            let _ = app.global_shortcut().unregister_all();
+            info!("游戏窗口已离开前台或已暂停，释放快捷键: {}", prev);
+        }
+
+        if hk.paused {
+            hk.active = false;
+            return;
+        }
+
+        if probe_if_unarmed {
+            match probe_hotkey_availability(app, &configured) {
+                Ok(_) => {
+                    hk.active = true;
+                    hk.error = None;
+                    hk.last_emitted_error = None;
+                }
+                Err(err) => {
+                    warn!("{}", err);
+                    hk.active = false;
+                    hk.error = Some(err);
+                }
+            }
+        } else {
+            hk.active = hk.error.is_none();
+        }
+        return;
+    }
+
+    if hk.registered_hotkey.as_deref() == Some(configured.as_str()) {
+        hk.active = true;
+        hk.error = None;
+        hk.last_emitted_error = None;
+        return;
+    }
+
+    match register_configured_hotkey(app, &configured) {
+        Ok(registered) => {
+            info!("游戏窗口已切至前台，已激活快捷键: {}", registered);
+            hk.registered_hotkey = Some(registered);
+            hk.active = true;
+            hk.error = None;
+            hk.last_emitted_error = None;
+        }
+        Err(err) => {
+            warn!("{}", err);
+            hk.registered_hotkey = None;
+            hk.active = false;
+            let should_emit = hk.last_emitted_error.as_deref() != Some(err.as_str());
+            hk.error = Some(err.clone());
+            if should_emit {
+                hk.last_emitted_error = Some(err.clone());
+                drop(hk);
+                let _ = app.emit("hexlens://error", err);
+            }
+        }
+    }
+}
+
+fn restore_hotkey_after_failure(
+    app: &AppHandle,
+    state: &AppState,
+    old_hotkey: &str,
+    game_foreground: bool,
+) {
+    let res = if game_foreground {
+        register_configured_hotkey(app, old_hotkey)
+    } else {
+        probe_hotkey_availability(app, old_hotkey)
+    };
+    let mut hk = state.hotkey_status.lock().unwrap();
+    hk.paused = false;
+    match res {
+        Ok(validated) => {
+            hk.active = true;
+            hk.registered_hotkey = if game_foreground {
+                Some(validated)
+            } else {
+                None
+            };
+            hk.error = None;
+            hk.last_emitted_error = None;
+        }
+        Err(rb_err) => {
+            hk.active = false;
+            hk.registered_hotkey = None;
+            hk.error = Some(rb_err);
+        }
+    }
+}
+
+fn shutdown_hotkey_subsystem(app: &AppHandle, state: &AppState) {
+    if let Ok(mut watcher) = state.focus_watcher.lock() {
+        watcher.take();
+    }
+    if let Ok(mut hk) = state.hotkey_status.lock() {
+        hk.paused = true;
+        hk.active = false;
+        hk.registered_hotkey = None;
+    }
+    let _ = app.global_shortcut().unregister_all();
+}
+
+async fn execute_live_recognition(app: &AppHandle) -> Result<Option<RecognitionRunResult>, String> {
+    let state = app.state::<AppState>();
+
+    // 若触发瞬间游戏已离开前台，静默跳过并立即释放热键，避免切窗竞态误触发或错截桌面
+    if !is_game_window_foreground() {
+        state.game_foreground.store(false, Ordering::SeqCst);
+        let app_for_reconcile = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            reconcile_hotkey_registration(&app_for_reconcile, false);
+        });
+        return Ok(None);
+    }
+
     if state
         .is_recognizing
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -137,20 +282,30 @@ async fn execute_live_recognition(app: &AppHandle) -> Result<RecognitionRunResul
 
     let datasets = state.repository.read().unwrap().snapshot_bundle();
 
-    let (result, window_rect) = tokio::task::spawn_blocking(move || {
-        let captured = capture_game_frame().map_err(|e| e.to_string())?;
+    let maybe_outcome = tokio::task::spawn_blocking(move || {
+        let Some(captured) = capture_foreground_game_frame().map_err(|e| e.to_string())? else {
+            return Ok::<_, String>(None);
+        };
         let window_title = if captured.window.title.is_empty() {
             captured.window.process_name.clone()
         } else {
             captured.window.title.clone()
         };
-        let run_result =
-            recognize_auto(&captured.image, &datasets, window_title, false)
-                .map_err(|e| e.to_string())?;
-        Ok::<_, String>((run_result, captured.window.rect))
+        let run_result = recognize_auto(&captured.image, &datasets, window_title, false)
+            .map_err(|e| e.to_string())?;
+        Ok(Some((run_result, captured.window.rect)))
     })
     .await
     .map_err(|e| format!("识别任务执行异常: {e}"))??;
+
+    let Some((result, window_rect)) = maybe_outcome else {
+        state.game_foreground.store(false, Ordering::SeqCst);
+        let app_for_reconcile = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            reconcile_hotkey_registration(&app_for_reconcile, false);
+        });
+        return Ok(None);
+    };
 
     if result.task_id != "none" {
         let mut last = state.last_recognition.lock().unwrap();
@@ -168,7 +323,7 @@ async fn execute_live_recognition(app: &AppHandle) -> Result<RecognitionRunResul
         &cfg_latest,
     );
 
-    Ok(result)
+    Ok(Some(result))
 }
 
 async fn execute_datasets_sync(app: &AppHandle) -> Result<SyncDatasetsResult, String> {
@@ -226,10 +381,7 @@ fn save_config(
 ) -> Result<SystemStatus, String> {
     config.hotkey = normalize_hotkey(&config.hotkey)?;
     let old_hotkey = state.snapshot_config().hotkey;
-    let need_reregister = {
-        let hk = state.hotkey_status.lock().unwrap();
-        old_hotkey != config.hotkey || !hk.active || hk.paused
-    };
+    let hotkey_changed = old_hotkey != config.hotkey;
 
     state
         .storage
@@ -238,23 +390,27 @@ fn save_config(
 
     {
         let mut current = state.config.write().unwrap();
-        *current = config.clone();
+        *current = config;
     }
 
-    if need_reregister {
-        let res = register_configured_hotkey(&app, &config.hotkey);
+    let (should_reconcile, should_probe) = {
         let mut hk = state.hotkey_status.lock().unwrap();
-        hk.paused = false;
-        match res {
-            Ok(_) => {
-                hk.active = true;
-                hk.error = None;
-            }
-            Err(err) => {
-                hk.active = false;
-                hk.error = Some(err);
-            }
+        let was_paused = hk.paused;
+        let had_error = hk.error.is_some();
+        if hotkey_changed || was_paused {
+            hk.paused = false;
         }
+        (
+            hotkey_changed || was_paused || had_error,
+            hotkey_changed || had_error,
+        )
+    };
+
+    if should_reconcile {
+        state
+            .game_foreground
+            .store(is_game_window_foreground(), Ordering::SeqCst);
+        reconcile_hotkey_registration(&app, should_probe);
     }
 
     Ok(state.build_system_status())
@@ -269,26 +425,24 @@ fn update_hotkey(
     let normalized = normalize_hotkey(&hotkey)?;
     let old_config = state.snapshot_config();
     let old_hotkey = old_config.hotkey.clone();
+    let game_foreground = is_game_window_foreground();
+    state
+        .game_foreground
+        .store(game_foreground, Ordering::SeqCst);
 
-    match register_configured_hotkey(&app, &normalized) {
-        Ok(registered) => {
+    let validation = if game_foreground {
+        register_configured_hotkey(&app, &normalized)
+    } else {
+        probe_hotkey_availability(&app, &normalized)
+    };
+
+    match validation {
+        Ok(validated) => {
             let mut next_config = old_config;
-            next_config.hotkey = registered;
+            next_config.hotkey = validated.clone();
 
             if let Err(save_err) = state.storage.save_config(&next_config) {
-                let rollback = register_configured_hotkey(&app, &old_hotkey);
-                let mut hk = state.hotkey_status.lock().unwrap();
-                hk.paused = false;
-                match rollback {
-                    Ok(_) => {
-                        hk.active = true;
-                        hk.error = None;
-                    }
-                    Err(rb_err) => {
-                        hk.active = false;
-                        hk.error = Some(rb_err);
-                    }
-                }
+                restore_hotkey_after_failure(&app, &state, &old_hotkey, game_foreground);
                 return Err(format!("保存快捷键配置失败: {save_err}"));
             }
 
@@ -298,33 +452,29 @@ fn update_hotkey(
             }
             {
                 let mut hk = state.hotkey_status.lock().unwrap();
-                hk.active = true;
                 hk.paused = false;
+                hk.active = true;
+                hk.registered_hotkey = if game_foreground {
+                    Some(validated)
+                } else {
+                    None
+                };
                 hk.error = None;
+                hk.last_emitted_error = None;
             }
 
             Ok(state.build_system_status())
         }
         Err(err) => {
             if old_hotkey != normalized {
-                let rollback = register_configured_hotkey(&app, &old_hotkey);
-                let mut hk = state.hotkey_status.lock().unwrap();
-                hk.paused = false;
-                match rollback {
-                    Ok(_) => {
-                        hk.active = true;
-                        hk.error = None;
-                    }
-                    Err(rb_err) => {
-                        hk.active = false;
-                        hk.error = Some(rb_err);
-                    }
-                }
+                restore_hotkey_after_failure(&app, &state, &old_hotkey, game_foreground);
             } else {
                 let mut hk = state.hotkey_status.lock().unwrap();
-                hk.active = false;
                 hk.paused = false;
+                hk.active = false;
+                hk.registered_hotkey = None;
                 hk.error = Some(err.clone());
+                hk.last_emitted_error = None;
             }
             Err(err)
         }
@@ -342,21 +492,16 @@ fn set_hotkey_paused(
         let mut hk = state.hotkey_status.lock().unwrap();
         hk.paused = true;
         hk.active = false;
+        hk.registered_hotkey = None;
     } else {
-        let current_hotkey = state.snapshot_config().hotkey;
-        let res = register_configured_hotkey(&app, &current_hotkey);
-        let mut hk = state.hotkey_status.lock().unwrap();
-        hk.paused = false;
-        match res {
-            Ok(_) => {
-                hk.active = true;
-                hk.error = None;
-            }
-            Err(err) => {
-                hk.active = false;
-                hk.error = Some(err);
-            }
+        {
+            let mut hk = state.hotkey_status.lock().unwrap();
+            hk.paused = false;
         }
+        state
+            .game_foreground
+            .store(is_game_window_foreground(), Ordering::SeqCst);
+        reconcile_hotkey_registration(&app, false);
     }
 
     Ok(state.build_system_status())
@@ -467,7 +612,7 @@ fn restart_as_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), St
         if let Ok(mut guard) = state.instance_guard.lock() {
             guard.take();
         }
-        let _ = app.global_shortcut().unregister_all();
+        shutdown_hotkey_subsystem(&app, &state);
         app.exit(0);
     }
     #[cfg(not(windows))]
@@ -520,6 +665,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 });
             }
             "quit" => {
+                let state = app.state::<AppState>();
+                shutdown_hotkey_subsystem(app, &state);
                 app.exit(0);
             }
             _ => {}
@@ -572,7 +719,6 @@ pub fn run() {
     let storage = StoragePaths::resolve().expect("无法初始化 HexLens 本地存储目录");
     let initial_config = storage.load_config();
     let repository = DatasetRepository::load_initial(&storage);
-    let initial_hotkey = initial_config.hotkey.clone();
 
     let app_state = AppState {
         storage,
@@ -582,10 +728,14 @@ pub fn run() {
         hotkey_status: Mutex::new(HotkeyStatus {
             active: false,
             paused: false,
+            registered_hotkey: None,
             error: None,
+            last_emitted_error: None,
         }),
+        game_foreground: AtomicBool::new(false),
         is_recognizing: AtomicBool::new(false),
         overlay: Arc::new(OverlayController::default()),
+        focus_watcher: Mutex::new(None),
         instance_guard: Mutex::new(instance_guard),
     };
 
@@ -614,21 +764,23 @@ pub fn run() {
                 error!("初始化系统托盘失败: {}", err);
             }
 
-            let hk_res = register_configured_hotkey(handle, &initial_hotkey);
-            {
-                let mut hk = state.hotkey_status.lock().unwrap();
-                hk.paused = false;
-                match hk_res {
-                    Ok(_) => {
-                        hk.active = true;
-                        hk.error = None;
-                    }
-                    Err(err) => {
-                        warn!("{}", err);
-                        hk.active = false;
-                        hk.error = Some(err);
-                    }
-                }
+            let initial_fg = is_game_window_foreground();
+            state.game_foreground.store(initial_fg, Ordering::SeqCst);
+            reconcile_hotkey_registration(handle, true);
+
+            let app_for_watcher = handle.clone();
+            let watcher = ForegroundGameWatcher::start(initial_fg, move |is_game_fg| {
+                app_for_watcher
+                    .state::<AppState>()
+                    .game_foreground
+                    .store(is_game_fg, Ordering::SeqCst);
+                let app_inner = app_for_watcher.clone();
+                let _ = app_for_watcher.run_on_main_thread(move || {
+                    reconcile_hotkey_registration(&app_inner, false);
+                });
+            });
+            if let Ok(mut slot) = state.focus_watcher.lock() {
+                *slot = watcher;
             }
 
             let app_clone = handle.clone();

@@ -221,9 +221,11 @@ export function HotkeyRecorder({
             })}
           </div>
 
-          {riskHint && riskHint.level === "warn" && (
-            <p className="mt-2.5 text-compact text-[var(--color-amber)]">
-              {riskHint.text}
+          {riskHint ? (
+            <p className="mt-2.5 text-compact text-[var(--color-amber)]">{riskHint}</p>
+          ) : (
+            <p className="mt-2.5 text-compact text-[var(--color-ink-muted)]">
+              仅在游戏窗口处于前台时生效，切出游戏自动释放按键。
             </p>
           )}
         </div>

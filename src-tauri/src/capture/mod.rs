@@ -5,10 +5,72 @@ use thiserror::Error;
 
 use crate::models::WindowRect;
 
+pub(crate) const MIN_GAME_WINDOW_WIDTH: u32 = 480;
+pub(crate) const MIN_GAME_WINDOW_HEIGHT: u32 = 320;
+
+const GAME_PROCESS_NAMES: &[&str] = &[
+    "tfttencentclient-win64-shipping.exe",
+    "tfttencentclient.exe",
+    "tftclient-win64-shipping.exe",
+    "league of legends.exe",
+];
+
+const GAME_WINDOW_TITLES: &[&str] = &[
+    "云顶之弈",
+    "tfttencentclient",
+    "teamfight tactics",
+    "league of legends (tm) client",
+];
+
+const IGNORED_PROCESSES: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "360chrome.exe",
+    "360se.exe",
+    "qqbrowser.exe",
+    "quark.exe",
+    "code.exe",
+    "cursor.exe",
+    "idea64.exe",
+    "clion64.exe",
+    "webstorm64.exe",
+    "pycharm64.exe",
+    "windsurf.exe",
+    "antigravity.exe",
+    "windowsterminal.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "conhost.exe",
+    "notepad.exe",
+    "notepad++.exe",
+    "typora.exe",
+    "obsidian.exe",
+    "notion.exe",
+    "wechat.exe",
+    "weixin.exe",
+    "qq.exe",
+    "tim.exe",
+    "discord.exe",
+    "telegram.exe",
+    "dingtalk.exe",
+    "feishu.exe",
+    "lark.exe",
+    "kook.exe",
+    "yy.exe",
+    "explorer.exe",
+    "wegame.exe",
+    "tgp_browser.exe",
+    "hexlens.exe",
+];
+
 #[derive(Debug, Error)]
 pub enum CaptureError {
-    #[error("未检测到运行中的云顶之弈游戏窗口")]
-    WindowNotFound,
     #[error("游戏窗口已最小化或尺寸无效")]
     InvalidWindowSize,
     #[error("Windows 截图失败: {0}")]
@@ -27,6 +89,24 @@ pub struct GameWindowInfo {
 pub struct CapturedFrame {
     pub image: RgbaImage,
     pub window: GameWindowInfo,
+}
+
+pub(crate) fn title_matches_game_hint(title: &str) -> bool {
+    let title_lower = title.trim().to_ascii_lowercase();
+    !title_lower.is_empty() && GAME_WINDOW_TITLES.iter().any(|&t| title_lower.contains(t))
+}
+
+pub(crate) fn match_game_priority(process_name: &str, title: &str) -> u8 {
+    let proc_lower = process_name.trim().to_ascii_lowercase();
+    if !proc_lower.is_empty() && GAME_PROCESS_NAMES.iter().any(|&p| p == proc_lower) {
+        return 2;
+    }
+
+    if !IGNORED_PROCESSES.iter().any(|&p| p == proc_lower) && title_matches_game_hint(title) {
+        return 1;
+    }
+
+    0
 }
 
 #[cfg(windows)]
@@ -49,36 +129,15 @@ mod win {
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClientRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible,
+        EnumWindows, GetClientRect, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     };
 
-    use super::{CaptureError, CapturedFrame, GameWindowInfo};
+    use super::{
+        match_game_priority, CaptureError, CapturedFrame, GameWindowInfo, MIN_GAME_WINDOW_HEIGHT,
+        MIN_GAME_WINDOW_WIDTH,
+    };
     use crate::models::WindowRect;
-
-    const GAME_PROCESS_NAMES: &[&str] = &[
-        "tfttencentclient-win64-shipping.exe",
-        "tfttencentclient.exe",
-        "tftclient-win64-shipping.exe",
-        "league of legends.exe",
-    ];
-
-    const GAME_WINDOW_TITLES: &[&str] = &[
-        "云顶之弈",
-        "tfttencentclient",
-        "teamfight tactics",
-        "league of legends (tm) client",
-    ];
-
-    const IGNORED_PROCESSES: &[&str] = &[
-        "chrome.exe",
-        "msedge.exe",
-        "firefox.exe",
-        "brave.exe",
-        "opera.exe",
-        "code.exe",
-        "hexlens.exe",
-    ];
 
     struct EnumContext {
         own_pid: u32,
@@ -102,6 +161,80 @@ mod win {
         }
 
         ctx.found
+    }
+
+    /// 仅检查当前前台窗口是否为运行中的云顶之弈游戏窗口（不枚举其它窗口）。
+    pub fn find_foreground_game_window() -> Option<GameWindowInfo> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        classify_game_window(hwnd, std::process::id(), find_process_name_by_pid)
+            .map(|(_, info)| info)
+    }
+
+    pub(crate) fn is_game_hwnd(hwnd: HWND) -> bool {
+        classify_game_window(hwnd, std::process::id(), find_process_name_by_pid).is_some()
+    }
+
+    pub fn is_game_window_foreground() -> bool {
+        find_foreground_game_window().is_some()
+    }
+
+    /// 轻量检查指定窗口是否可见、未最小化、非自身进程且尺寸达到游戏窗口门槛，返回所属 PID。
+    pub(crate) fn inspect_candidate_window_pid(hwnd: HWND, own_pid: u32) -> Option<u32> {
+        unsafe {
+            if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return None;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == own_pid {
+                return None;
+            }
+            let rect = get_window_client_rect(hwnd)?;
+            if rect.width < MIN_GAME_WINDOW_WIDTH || rect.height < MIN_GAME_WINDOW_HEIGHT {
+                return None;
+            }
+            Some(pid)
+        }
+    }
+
+    fn classify_game_window(
+        hwnd: HWND,
+        own_pid: u32,
+        resolve_proc_name: impl FnOnce(u32) -> String,
+    ) -> Option<(u8, GameWindowInfo)> {
+        unsafe {
+            if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return None;
+            }
+
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == own_pid {
+                return None;
+            }
+
+            let rect = get_window_client_rect(hwnd)?;
+            if rect.width < MIN_GAME_WINDOW_WIDTH || rect.height < MIN_GAME_WINDOW_HEIGHT {
+                return None;
+            }
+
+            let process_name = resolve_proc_name(pid);
+            let title = get_window_title(hwnd);
+            let priority = match_game_priority(&process_name, &title);
+            if priority == 0 {
+                return None;
+            }
+
+            Some((
+                priority,
+                GameWindowInfo {
+                    hwnd: hwnd.0 as isize,
+                    title,
+                    process_name,
+                    rect,
+                },
+            ))
+        }
     }
 
     /// 使用 Toolhelp32 快照枚举 PID -> 进程名，完全不调用 OpenProcess，兼容反作弊与高权限游戏进程
@@ -136,64 +269,60 @@ mod win {
         map
     }
 
+    /// 按需查询单个 PID 的进程名，找到即提前退出，同样不调用 OpenProcess
+    fn find_process_name_by_pid(target_pid: u32) -> String {
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return String::new();
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut found = String::new();
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    if entry.th32ProcessID == target_pid {
+                        let end = entry
+                            .szExeFile
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(entry.szExeFile.len());
+                        found = OsString::from_wide(&entry.szExeFile[..end])
+                            .to_string_lossy()
+                            .to_string();
+                        break;
+                    }
+                    if Process32NextW(snap, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+            found
+        }
+    }
+
     unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut EnumContext);
 
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-            return BOOL(1);
-        }
-
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 || pid == ctx.own_pid {
-            return BOOL(1);
-        }
-
-        let Some(rect) = get_window_client_rect(hwnd) else {
+        let Some((priority, info)) = classify_game_window(hwnd, ctx.own_pid, |pid| {
+            ctx.pid_to_exe.get(&pid).cloned().unwrap_or_default()
+        }) else {
             return BOOL(1);
         };
-        if rect.width < 480 || rect.height < 320 {
-            return BOOL(1);
-        }
 
-        let process_name = ctx.pid_to_exe.get(&pid).cloned().unwrap_or_default();
-        let proc_lower = process_name.to_ascii_lowercase();
-        let title = get_window_title(hwnd);
-        let title_lower = title.to_ascii_lowercase();
-
-        let priority = if !proc_lower.is_empty()
-            && GAME_PROCESS_NAMES.iter().any(|&p| p == proc_lower)
-        {
-            2
-        } else if !title_lower.is_empty()
-            && !IGNORED_PROCESSES.iter().any(|&p| p == proc_lower)
-            && GAME_WINDOW_TITLES.iter().any(|&t| title_lower.contains(t))
-        {
-            1
-        } else {
-            0
-        };
-
-        if priority == 0 {
-            return BOOL(1);
-        }
-
-        let area = rect.width as u64 * rect.height as u64;
+        let area = info.rect.width as u64 * info.rect.height as u64;
         if priority > ctx.best_priority || (priority == ctx.best_priority && area > ctx.best_area) {
             ctx.best_priority = priority;
             ctx.best_area = area;
-            ctx.found = Some(GameWindowInfo {
-                hwnd: hwnd.0 as isize,
-                title,
-                process_name,
-                rect,
-            });
+            ctx.found = Some(info);
         }
 
         BOOL(1)
     }
 
-    fn get_window_title(hwnd: HWND) -> String {
+    pub(crate) fn get_window_title(hwnd: HWND) -> String {
         unsafe {
             let len = GetWindowTextLengthW(hwnd);
             if len <= 0 {
@@ -234,13 +363,15 @@ mod win {
         }
     }
 
-    pub fn capture_game_frame() -> Result<CapturedFrame, CaptureError> {
-        let info = find_game_window().ok_or(CaptureError::WindowNotFound)?;
+    pub fn capture_foreground_game_frame() -> Result<Option<CapturedFrame>, CaptureError> {
+        let Some(info) = find_foreground_game_window() else {
+            return Ok(None);
+        };
         let image = capture_screen_rect(info.rect)?;
-        Ok(CapturedFrame {
+        Ok(Some(CapturedFrame {
             image,
             window: info,
-        })
+        }))
     }
 
     pub fn capture_screen_rect(rect: WindowRect) -> Result<RgbaImage, CaptureError> {
@@ -329,7 +460,13 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{capture_game_frame, capture_screen_rect, find_game_window};
+pub(crate) use win::{get_window_title, inspect_candidate_window_pid, is_game_hwnd};
+
+#[cfg(windows)]
+pub use win::{
+    capture_foreground_game_frame, capture_screen_rect, find_foreground_game_window,
+    find_game_window, is_game_window_foreground,
+};
 
 #[cfg(not(windows))]
 pub fn find_game_window() -> Option<GameWindowInfo> {
@@ -337,11 +474,51 @@ pub fn find_game_window() -> Option<GameWindowInfo> {
 }
 
 #[cfg(not(windows))]
-pub fn capture_game_frame() -> Result<CapturedFrame, CaptureError> {
+pub fn find_foreground_game_window() -> Option<GameWindowInfo> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn is_game_window_foreground() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn capture_foreground_game_frame() -> Result<Option<CapturedFrame>, CaptureError> {
     Err(CaptureError::Platform("仅支持 Windows 平台".into()))
 }
 
 #[cfg(not(windows))]
 pub fn capture_screen_rect(_rect: WindowRect) -> Result<RgbaImage, CaptureError> {
     Err(CaptureError::Platform("仅支持 Windows 平台".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_known_game_processes_with_highest_priority() {
+        assert_eq!(
+            match_game_priority("TFTTencentClient-Win64-Shipping.exe", ""),
+            2
+        );
+        assert_eq!(
+            match_game_priority("League of Legends.exe", "League of Legends (TM) Client"),
+            2
+        );
+        assert_eq!(match_game_priority("tftclient-win64-shipping.exe", "TFT"), 2);
+    }
+
+    #[test]
+    fn matches_title_fallback_and_excludes_non_game_apps() {
+        assert_eq!(match_game_priority("custom_client.exe", "云顶之弈"), 1);
+        assert_eq!(match_game_priority("chrome.exe", "云顶之弈攻略 - Google Chrome"), 0);
+        assert_eq!(match_game_priority("idea64.exe", "tft-helper - 云顶之弈"), 0);
+        assert_eq!(match_game_priority("WeChat.exe", "云顶之弈开黑群"), 0);
+        assert_eq!(match_game_priority("WeGame.exe", "WeGame - 云顶之弈"), 0);
+        assert_eq!(match_game_priority("explorer.exe", "云顶之弈"), 0);
+        assert_eq!(match_game_priority("hexlens.exe", "HexLens 云顶之弈"), 0);
+        assert_eq!(match_game_priority("notepad.exe", "Teamfight Tactics Notes"), 0);
+    }
 }

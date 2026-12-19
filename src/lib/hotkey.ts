@@ -10,12 +10,12 @@ export const PRESET_HOTKEYS: HotkeyPreset[] = [
   {
     value: "Backquote",
     label: "`",
-    title: "Esc 下方波浪键（默认），左手单键一键触发",
+    title: "Esc 下方波浪键（默认），仅游戏前台生效，左手单键一键触发",
   },
   {
     value: "Alt+Q",
     label: "Alt+Q",
-    title: "组合键，不影响日常打字",
+    title: "组合键，避免与游戏内单键操作冲突",
   },
   {
     value: "F3",
@@ -128,26 +128,6 @@ const HIGH_RISK_SINGLE_KEYS = new Set([
   "Delete",
 ]);
 
-const GLOBAL_SINGLE_NOTICE_KEYS = new Set([
-  "Backquote",
-  "Tab",
-  "CapsLock",
-  "Minus",
-  "Equal",
-  "BracketLeft",
-  "BracketRight",
-  "Backslash",
-  "Semicolon",
-  "Quote",
-  "Comma",
-  "Period",
-  "Slash",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-]);
-
 export function isModifierEvent(e: KeyboardEvent): boolean {
   return MODIFIER_CODES.has(e.code) || MODIFIER_KEYS.has(e.key);
 }
@@ -229,12 +209,7 @@ export function formatHotkeyVerboseLabel(hotkey: string): string {
   return formatted;
 }
 
-export interface HotkeyRiskHint {
-  level: "info" | "warn";
-  text: string;
-}
-
-export function getHotkeyRiskHint(hotkey: string): HotkeyRiskHint | null {
+export function getHotkeyRiskHint(hotkey: string): string | null {
   const tokens = hotkey.split("+").map((t) => t.trim()).filter(Boolean);
   if (tokens.length !== 1) return null;
 
@@ -242,28 +217,13 @@ export function getHotkeyRiskHint(hotkey: string): HotkeyRiskHint | null {
   const label = formatTokenCompact(main);
 
   if (main === "F2") {
-    return {
-      level: "warn",
-      text: "F2 可能与国服内置阵容助手冲突，若无法触发建议改用 `、F3 或 Alt+Q。",
-    };
+    return "F2 可能与国服内置阵容助手冲突，若无法触发建议改用 `、F3 或 Alt+Q。";
   }
   if (main === "F12") {
-    return {
-      level: "warn",
-      text: "Windows 通常保留单键 F12 给系统调试器使用，可能无法注册。",
-    };
+    return "Windows 通常保留单键 F12 给系统调试器使用，可能无法注册。";
   }
   if (/^[A-Z0-9]$/.test(main) || HIGH_RISK_SINGLE_KEYS.has(main)) {
-    return {
-      level: "warn",
-      text: `单键「${label}」在程序运行期间会全局拦截该按键，可能影响正常打字或游戏操作；如需避免冲突建议搭配 Alt/Ctrl/Shift，或使用 \`、F3、小键盘等键。`,
-    };
-  }
-  if (GLOBAL_SINGLE_NOTICE_KEYS.has(main)) {
-    return {
-      level: "info",
-      text: `当前为单键触发，HexLens 运行期间会全局占用「${label}」键；临时打字需要输入该键时可切换为组合键或从托盘退出。`,
-    };
+    return `单键「${label}」仅在游戏前台生效，但仍可能影响游戏内操作或聊天；建议改用 \`、F3，或搭配 Alt/Ctrl/Shift。`;
   }
   return null;
 }

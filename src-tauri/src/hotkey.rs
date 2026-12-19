@@ -96,6 +96,285 @@ pub fn format_register_error(hotkey: &str, err: &tauri_plugin_global_shortcut::E
     }
 }
 
+#[cfg(windows)]
+mod focus_watcher {
+    use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::thread;
+
+    use tracing::warn;
+    use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetForegroundWindow, GetMessageW, KillTimer, PeekMessageW,
+        PostThreadMessageW, SetTimer, TranslateMessage, EVENT_OBJECT_NAMECHANGE,
+        EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+        EVENT_SYSTEM_MINIMIZESTART, MSG, OBJID_WINDOW, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT,
+        WM_QUIT, WM_TIMER,
+    };
+
+    use crate::capture::{
+        get_window_title, inspect_candidate_window_pid, is_game_hwnd, title_matches_game_hint,
+    };
+
+    const RECONCILE_INTERVAL_MS: u32 = 1000;
+    const FALLBACK_INTERVAL_MS: u32 = 250;
+    const CHILDID_SELF: i32 = 0;
+
+    struct WatcherRuntime {
+        own_pid: u32,
+        last_fg_hwnd: isize,
+        last_fg_pid: Option<u32>,
+        last_is_game: bool,
+        on_change: Box<dyn Fn(bool) + Send + 'static>,
+    }
+
+    impl WatcherRuntime {
+        fn evaluate_now(&mut self, force_notify: bool) {
+            let fg = unsafe { GetForegroundWindow() };
+            let fg_raw = fg.0 as isize;
+            let pid = inspect_candidate_window_pid(fg, self.own_pid);
+            let is_game = pid.is_some() && is_game_hwnd(fg);
+
+            self.last_fg_hwnd = fg_raw;
+            self.last_fg_pid = pid;
+
+            if force_notify || is_game != self.last_is_game {
+                self.last_is_game = is_game;
+                (self.on_change)(is_game);
+            }
+        }
+
+        fn on_name_change(&mut self, hwnd: HWND, id_object: i32, id_child: i32) {
+            if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF || hwnd.0.is_null() {
+                return;
+            }
+            let fg = unsafe { GetForegroundWindow() };
+            if hwnd != fg {
+                return;
+            }
+            if !self.last_is_game {
+                // 仅当新标题命中游戏关键词时才做进程校验，避免浏览器/IDE 切标签频繁遍历进程
+                let title = get_window_title(hwnd);
+                if !title_matches_game_hint(&title) {
+                    return;
+                }
+            }
+            self.evaluate_now(false);
+        }
+
+        fn on_timer(&mut self) {
+            let fg = unsafe { GetForegroundWindow() };
+            let fg_raw = fg.0 as isize;
+            let pid = inspect_candidate_window_pid(fg, self.own_pid);
+
+            if fg_raw == self.last_fg_hwnd && pid == self.last_fg_pid {
+                return;
+            }
+            self.evaluate_now(false);
+        }
+    }
+
+    thread_local! {
+        static WATCHER_CTX: RefCell<Option<WatcherRuntime>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn win_event_proc(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        id_object: i32,
+        id_child: i32,
+        _event_thread: u32,
+        _event_time: u32,
+    ) {
+        WATCHER_CTX.with(|cell| {
+            let Ok(mut borrow) = cell.try_borrow_mut() else {
+                return;
+            };
+            let Some(rt) = borrow.as_mut() else {
+                return;
+            };
+            if event == EVENT_OBJECT_NAMECHANGE {
+                rt.on_name_change(hwnd, id_object, id_child);
+            } else {
+                rt.evaluate_now(false);
+            }
+        });
+    }
+
+    /// 监听系统前台窗口切换，仅在云顶之弈游戏窗口处于前台时回调激活热键，切出游戏立即释放。
+    pub struct ForegroundGameWatcher {
+        thread_id: Option<u32>,
+        join_handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl ForegroundGameWatcher {
+        pub fn start<F>(initial_is_game: bool, on_change: F) -> Option<Self>
+        where
+            F: Fn(bool) + Send + 'static,
+        {
+            let (tx, rx) = mpsc::channel::<u32>();
+
+            let join_handle = match thread::Builder::new()
+                .name("hexlens-game-focus-watcher".to_string())
+                .spawn(move || {
+                    // 先通过 PeekMessageW 建立本线程消息队列，确保外部 PostThreadMessageW(WM_QUIT) 必达
+                    let mut init_msg = MSG::default();
+                    unsafe {
+                        let _ = PeekMessageW(&mut init_msg, HWND::default(), 0, 0, PM_NOREMOVE);
+                    }
+
+                    WATCHER_CTX.with(|cell| {
+                        *cell.borrow_mut() = Some(WatcherRuntime {
+                            own_pid: std::process::id(),
+                            last_fg_hwnd: 0,
+                            last_fg_pid: None,
+                            last_is_game: initial_is_game,
+                            on_change: Box::new(on_change),
+                        });
+                    });
+
+                    // 注意不使用 WINEVENT_SKIPOWNPROCESS：当用户从游戏切回 HexLens 主窗口时，
+                    // 也必须立刻收到 EVENT_SYSTEM_FOREGROUND 以释放热键
+                    let hook_specs = [
+                        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+                        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+                        (EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH),
+                        (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
+                    ];
+                    let mut hooks: Vec<HWINEVENTHOOK> = Vec::with_capacity(hook_specs.len());
+                    let mut fg_hook_ok = false;
+
+                    for (idx, (min_ev, max_ev)) in hook_specs.into_iter().enumerate() {
+                        let hook = unsafe {
+                            SetWinEventHook(
+                                min_ev,
+                                max_ev,
+                                HMODULE::default(),
+                                Some(win_event_proc),
+                                0,
+                                0,
+                                WINEVENT_OUTOFCONTEXT,
+                            )
+                        };
+                        if hook.is_invalid() {
+                            warn!(
+                                "安装前台窗口事件监听失败 (0x{:04X}..=0x{:04X})",
+                                min_ev, max_ev
+                            );
+                        } else {
+                            if idx == 0 {
+                                fg_hook_ok = true;
+                            }
+                            hooks.push(hook);
+                        }
+                    }
+
+                    let timer_interval = if fg_hook_ok {
+                        RECONCILE_INTERVAL_MS
+                    } else {
+                        FALLBACK_INTERVAL_MS
+                    };
+                    let timer_id =
+                        unsafe { SetTimer(HWND::default(), 0, timer_interval, None) };
+
+                    let tid = unsafe { GetCurrentThreadId() };
+                    let _ = tx.send(tid);
+
+                    // 补做一次初始同步，覆盖启动与安装钩子之间的窗口切换竞态
+                    WATCHER_CTX.with(|cell| {
+                        if let Some(rt) = cell.borrow_mut().as_mut() {
+                            rt.evaluate_now(true);
+                        }
+                    });
+
+                    let mut msg = MSG::default();
+                    while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 } {
+                        if msg.message == WM_TIMER {
+                            WATCHER_CTX.with(|cell| {
+                                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                                    if let Some(rt) = borrow.as_mut() {
+                                        rt.on_timer();
+                                    }
+                                }
+                            });
+                            continue;
+                        }
+                        unsafe {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+
+                    if timer_id != 0 {
+                        unsafe {
+                            let _ = KillTimer(HWND::default(), timer_id);
+                        }
+                    }
+                    for hook in hooks {
+                        unsafe {
+                            let _ = UnhookWinEvent(hook);
+                        }
+                    }
+                    WATCHER_CTX.with(|cell| {
+                        *cell.borrow_mut() = None;
+                    });
+                }) {
+                Ok(handle) => handle,
+                Err(err) => {
+                    warn!("启动前台游戏窗口监听线程失败: {}", err);
+                    return None;
+                }
+            };
+
+            let thread_id = rx.recv().ok()?;
+            Some(Self {
+                thread_id: Some(thread_id),
+                join_handle: Some(join_handle),
+            })
+        }
+
+        pub fn stop(&mut self) {
+            if let Some(tid) = self.thread_id.take() {
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
+            if let Some(handle) = self.join_handle.take() {
+                if handle.thread().id() != thread::current().id() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+
+    impl Drop for ForegroundGameWatcher {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod focus_watcher {
+    pub struct ForegroundGameWatcher;
+
+    impl ForegroundGameWatcher {
+        pub fn start<F>(_initial_is_game: bool, _on_change: F) -> Option<Self>
+        where
+            F: Fn(bool) + Send + 'static,
+        {
+            Some(Self)
+        }
+
+        pub fn stop(&mut self) {}
+    }
+}
+
+pub use focus_watcher::ForegroundGameWatcher;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +423,25 @@ mod tests {
         assert!(normalize_hotkey("NumpadEqual").is_err());
         assert!(normalize_hotkey("Ctrl+Shift").is_err());
         assert!(normalize_hotkey("NotAKey").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn foreground_watcher_starts_notifies_and_stops_cleanly() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel::<bool>();
+        let mut watcher = ForegroundGameWatcher::start(false, move |is_game| {
+            let _ = tx.send(is_game);
+        })
+        .expect("Windows 前台窗口监听应成功启动");
+
+        let initial = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("应在启动后立即收到初始前台状态同步");
+        assert_eq!(initial, crate::capture::is_game_window_foreground());
+
+        watcher.stop();
     }
 }
